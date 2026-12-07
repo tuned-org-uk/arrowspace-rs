@@ -349,9 +349,9 @@ impl ArrowItem {
 
 /// Scored item for min-heap (keeps top-k by popping smallest)
 #[derive(Debug, Clone, Copy)]
-struct ScoredItem {
-    index: usize,
-    score: f64,
+pub(crate) struct ScoredItem {
+    pub(crate) index: usize,
+    pub(crate) score: f64,
 }
 
 impl PartialEq for ScoredItem {
@@ -380,7 +380,7 @@ impl Ord for ScoredItem {
 }
 
 impl ScoredItem {
-    fn is_better_than(self, other: Self) -> bool {
+    pub(crate) fn is_better_than(self, other: Self) -> bool {
         match self.score.total_cmp(&other.score) {
             Ordering::Greater => true,
             Ordering::Equal => self.index < other.index,
@@ -461,7 +461,7 @@ pub const TAUDEFAULT: TauMode = TauMode::Median;
 /// λ-aware score, never the raw cosine (#187).
 /// Not a parameter: the hybrid signature is called directly by the FFI
 /// bindings (pyarrowspace `search_hybrid`).
-const SEMANTIC_THRESHOLD: f64 = 0.9999;
+pub(crate) const SEMANTIC_THRESHOLD: f64 = 0.9999;
 
 impl Default for ArrowSpace {
     fn default() -> Self {
