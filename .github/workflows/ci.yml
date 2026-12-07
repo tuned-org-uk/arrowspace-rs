@@ -38,7 +38,13 @@ jobs:
         run: cargo build --all-features --target ${{ matrix.platform.target }}
       - name: Stable Build without features
         run: cargo build --target ${{ matrix.platform.target }}
+      - name: Stable Build with append feature
+        run: cargo build --features append --target ${{ matrix.platform.target }}
+      - name: Stable Build with append and storage
+        run: cargo build --features append,storage --target ${{ matrix.platform.target }}
       - name: Tests
         run: cargo test --release --all-features
+      - name: Tests with append and storage
+        run: cargo test --release --features append,storage
       - name: Examples with all features
         run: cargo check --release --all-features --examples
