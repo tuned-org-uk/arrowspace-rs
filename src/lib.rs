@@ -14,6 +14,8 @@ pub mod analysis;
 pub mod builder;
 pub mod clustering;
 pub mod core;
+#[cfg(feature = "feature-diffusion")]
+pub mod diffusion;
 pub mod error;
 #[cfg(feature = "filter_banks")]
 pub mod filter_bank;

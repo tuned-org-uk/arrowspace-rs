@@ -27,6 +27,7 @@ use std::fmt;
 /// | `InvalidConfig` | The builder configuration is invalid for the requested pipeline (e.g. energy build without dims reduction). |
 /// | `EnergyModeRequired` | Energy motif/subgraph spotting lacks energy-mode bookkeeping. |
 /// | `EigenModeRequired` | Item-space eigen motif spotting lacks EigenMaps bookkeeping. |
+/// | `InvalidLaplacian` | A matrix offered to the diffusion `FeatureWalk` violates the combinatorial `L = D - W` contract (requires the `feature-diffusion` feature). |
 #[derive(Clone, Debug, PartialEq)]
 pub enum ArrowSpaceError {
     /// The spectral score (lambda) computed for a query — or stored on a query
@@ -101,6 +102,24 @@ pub enum ArrowSpaceError {
         /// every item"`, `"cluster_assignments values within 0..n_clusters"`).
         missing: &'static str,
     },
+
+    /// The sparse matrix offered to a diffusion walk is not a combinatorial
+    /// graph Laplacian `L = D - W` (issue #225).
+    ///
+    /// Only exists under the `feature-diffusion` cargo feature. Raised by
+    /// [`FeatureWalk::try_from_matrix`](crate::diffusion::FeatureWalk::try_from_matrix)
+    /// when the matrix fails one of the walk's structural preconditions:
+    /// square shape, CSR layout, at least one node, finite entries,
+    /// non-negative diagonal degrees, non-positive off-diagonals, diagonal
+    /// equal to the row's edge-weight sum, and symmetry. Keeping the
+    /// variant feature-gated preserves the default-off public API and the
+    /// exhaustive match in the downstream Python bindings.
+    #[cfg(feature = "feature-diffusion")]
+    InvalidLaplacian {
+        /// Which combinatorial-Laplacian assumption is violated, as a
+        /// human-readable fragment.
+        reason: &'static str,
+    },
 }
 
 impl fmt::Display for ArrowSpaceError {
@@ -141,6 +160,14 @@ impl fmt::Display for ArrowSpaceError {
                  bookkeeping would mislabel feature-space indices as item \
                  indices (issue #165). For EnergyMaps builds use \
                  try_spot_motives_energy instead."
+            ),
+            #[cfg(feature = "feature-diffusion")]
+            Self::InvalidLaplacian { reason } => write!(
+                f,
+                "invalid combinatorial Laplacian: {reason}; the diffusion walk \
+                 requires a square CSR matrix L = D - W with finite weights, \
+                 non-negative diagonal degrees, non-positive off-diagonals \
+                 summing to the degree, and symmetry"
             ),
         }
     }

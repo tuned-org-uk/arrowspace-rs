@@ -57,6 +57,10 @@ once_cell = "1.19"
 [features]
 default = []
 filter_banks = []
+# Opt-in feature-signal random walk / diffusion over the feature Laplacian
+# (issue #225). Default off; enabling it only adds the `diffusion` module and
+# the `ArrowSpaceError::InvalidLaplacian` variant.
+feature-diffusion = []
 storage = ["dep:parquet", "dep:uuid", "dep:arrow", "dep:serde_json", "dep:chrono", "dep:csv"]
 
 [lib]
