@@ -80,3 +80,9 @@ harness = false
 [[bench]]
 name = "dispersion_bench"
 harness = false
+
+# Quick-reference only (issue #198). The canonical multi-weight gate lives in
+# tuned-org-uk/arrowspace-benches, which benches released APIs.
+[[bench]]
+name = "multiweight_search_bench"
+harness = false
