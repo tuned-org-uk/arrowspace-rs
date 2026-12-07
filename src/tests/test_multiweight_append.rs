@@ -23,6 +23,7 @@ use crate::builder::ArrowSpaceBuilder;
 use crate::core::{ArrowItem, ArrowSpace};
 use crate::graph::GraphLaplacian;
 use crate::search::multiweight::MultiSearchResults;
+use rand::RngExt;
 use rand::SeedableRng;
 
 const SEED: u64 = 3407;
@@ -62,14 +63,17 @@ fn blob_rows(n: usize, clusters: usize, noise: f64, seed: u64) -> Vec<Vec<f64>> 
 /// Healthy small index plus a disjoint batch of fresh rows, mirroring the
 /// append suite's fixture (eps 1.5 keeps the graph non-degenerate).
 fn fixture_with_fresh() -> (ArrowSpace, GraphLaplacian, Vec<Vec<f64>>) {
-    let base = blob_rows(80, DIMS, 4, 0.12, SEED);
+    let base = blob_rows(80, 4, 0.12, SEED);
     let (mut aspace, gl) = ArrowSpaceBuilder::new()
         .with_seed(SEED)
         .with_lambda_graph(1.5, 12, 6, 2.0, None)
         .with_sparsity_check(false)
         .build(base);
-    assert!(aspace.degenerate_lambda_count() <= 1, "fixture is eps-degenerate");
-    let fresh = blob_rows(16, DIMS, 4, 0.12, SEED + 1);
+    assert!(
+        aspace.degenerate_lambda_count() <= 1,
+        "fixture is eps-degenerate"
+    );
+    let fresh = blob_rows(16, 4, 0.12, SEED + 1);
     let summary = aspace
         .try_append_items(&fresh, &gl, AppendDegeneratePolicy::Error)
         .expect("append must accept finite, dimension-correct rows");
@@ -78,15 +82,31 @@ fn fixture_with_fresh() -> (ArrowSpace, GraphLaplacian, Vec<Vec<f64>>) {
     (aspace, gl, fresh)
 }
 
-fn query_item(aspace: &ArrowSpace, gl: &GraphLaplacian, raw: &[f64]) -> ArrowItem {
-    match aspace.try_prepare_query_item(raw, gl) {
-        Ok(lambda) => ArrowItem::new(raw, lambda),
-        Err(_) => ArrowItem::new(raw, 0.5),
-    }
+/// Query drawn from `rows` with a guaranteed non-degenerate prepared
+/// lambda. Every index carries at least one stored lambda normalising to
+/// exactly 0.0 (normalise_lambdas maps the minimum there), and the scan
+/// entry points reject degenerate queries by policy, so a probe that
+/// happens to hit one must advance to the next row.
+fn probe_item(
+    aspace: &ArrowSpace,
+    gl: &GraphLaplacian,
+    rows: &[Vec<f64>],
+) -> Option<(usize, ArrowItem)> {
+    rows.iter()
+        .enumerate()
+        .find_map(|(j, raw)| match aspace.try_prepare_query_item(raw, gl) {
+            Ok(l) if l > 0.0 => Some((j, ArrowItem::new(raw, l))),
+            _ => None,
+        })
 }
 
 /// Reference: repeated single-weight scan calls, the pre-#198 usage.
-fn reference_scan(aspace: &ArrowSpace, query: &ArrowItem, k: usize, alphas: &[f64]) -> MultiSearchResults {
+fn reference_scan(
+    aspace: &ArrowSpace,
+    query: &ArrowItem,
+    k: usize,
+    alphas: &[f64],
+) -> MultiSearchResults {
     alphas
         .iter()
         .map(|&a| aspace.try_search_lambda_aware(query, k, a).unwrap())
@@ -94,7 +114,12 @@ fn reference_scan(aspace: &ArrowSpace, query: &ArrowItem, k: usize, alphas: &[f6
 }
 
 /// Reference: repeated single-weight hybrid calls, the pre-#198 usage.
-fn reference_hybrid(aspace: &ArrowSpace, query: &ArrowItem, k: usize, alphas: &[f64]) -> MultiSearchResults {
+fn reference_hybrid(
+    aspace: &ArrowSpace,
+    query: &ArrowItem,
+    k: usize,
+    alphas: &[f64],
+) -> MultiSearchResults {
     alphas
         .iter()
         .map(|&a| aspace.search_lambda_aware_hybrid(query, k, a))
@@ -124,13 +149,18 @@ fn multiweight_paths_find_and_match_appended_rows() {
     let (aspace, gl, fresh) = fixture_with_fresh();
     let base_n = aspace.nitems - fresh.len();
     let alphas = [0.0, 0.5, 1.0];
-    let probe = base_n + fresh.len() / 2;
-    let item = query_item(&aspace, &gl, &fresh[fresh.len() / 2]);
+    let (j, item) =
+        probe_item(&aspace, &gl, &fresh).expect("one appended row must prepare non-degenerate");
+    let probe = base_n + j;
 
     let scan = aspace
         .try_search_lambda_aware_multi(&item, 10, &alphas)
         .expect("fused scan over appended index");
-    assert_bitwise(&scan, &reference_scan(&aspace, &item, 10, &alphas), "fused scan");
+    assert_bitwise(
+        &scan,
+        &reference_scan(&aspace, &item, 10, &alphas),
+        "fused scan",
+    );
     let hybrid = aspace
         .try_search_lambda_aware_hybrid_multi(&item, 10, &alphas)
         .expect("fused hybrid over appended index");
@@ -160,9 +190,14 @@ fn prepared_handles_take_promoted_state_after_append() {
     aspace.set_recompute_strategy(RecomputeStrategy::Ratio(0.1));
     // 16 rows over 80 = 20% growth: the gate reports due, nothing rebuilds.
     let (pending, committed, due) = aspace.recompute_status();
-    assert!(pending >= committed / 5 && due, "gate must report due: {pending}/{committed}");
+    assert!(
+        pending >= committed / 5 && due,
+        "gate must report due: {pending}/{committed}"
+    );
 
-    let raw = &fresh[3];
+    let (j, _) =
+        probe_item(&aspace, &gl, &fresh).expect("one appended row must prepare non-degenerate");
+    let raw = &fresh[j];
     let prepared = aspace
         .try_prepare_multi_search(raw, &gl)
         .expect("prepare on appended index");
@@ -181,16 +216,24 @@ fn prepared_handles_take_promoted_state_after_append() {
     let via_direct_h = aspace
         .try_search_lambda_aware_hybrid_multi(prepared.query_item(), 8, &alphas)
         .expect("direct multi hybrid");
-    assert_bitwise(&via_prepared_h, &via_direct_h, "prepared vs direct (hybrid)");
+    assert_bitwise(
+        &via_prepared_h,
+        &via_direct_h,
+        "prepared vs direct (hybrid)",
+    );
 
     // A second promotion must not disturb results drawn before it: recompute
     // status accrues, but the frozen-graph arrays already answered above.
     let more = blob_rows(8, 4, 0.12, SEED + 2);
     let n_before = aspace.nitems;
-    aspace.try_append_items(&more, &gl, AppendDegeneratePolicy::Error)
+    aspace
+        .try_append_items(&more, &gl, AppendDegeneratePolicy::Error)
         .expect("second batch appends");
     assert_eq!(aspace.nitems, n_before + more.len());
-    assert!(aspace.recompute_status().2, "gate stays due, nothing rebuilt");
+    assert!(
+        aspace.recompute_status().2,
+        "gate stays due, nothing rebuilt"
+    );
 }
 
 /// Duplicate weights and ordering survive the promotion unchanged: the
@@ -201,12 +244,17 @@ fn prepared_handles_take_promoted_state_after_append() {
 fn duplicate_weights_and_order_survive_promotion() {
     let (aspace, gl, fresh) = fixture_with_fresh();
     let alphas = [0.7, 0.2, 0.7, 1.0];
-    let item = query_item(&aspace, &gl, &fresh[0]);
+    let (_j, item) =
+        probe_item(&aspace, &gl, &fresh).expect("one appended row must prepare non-degenerate");
     let multi = aspace
         .try_search_lambda_aware_multi(&item, 12, &alphas)
         .expect("multi scan with duplicates on appended index");
     assert_eq!(multi.len(), alphas.len(), "one set per requested weight");
-    assert_bitwise(&multi, &reference_scan(&aspace, &item, 12, &alphas), "duplicated alphas");
+    assert_bitwise(
+        &multi,
+        &reference_scan(&aspace, &item, 12, &alphas),
+        "duplicated alphas",
+    );
     // Equal weights answer identically; distinct weights must not collapse.
     assert_eq!(multi[0], multi[2], "duplicate weight slots must agree");
     assert_ne!(multi[1], multi[3], "distinct weights must not collapse");
