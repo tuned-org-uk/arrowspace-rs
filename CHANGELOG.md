@@ -4,6 +4,76 @@ All notable changes to `arrowspace` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [SemVer](https://semver.org/).
 
+## [0.31.0] — added
+
+### Added — Append primitive behind the default-off `append` feature (#196)
+
+`ArrowSpace::try_append_items(rows, gl, policy)` scores new rows against the
+frozen graph with the existing query machinery and promotes them into the
+stored arrays in the same call: no pending buffer, no search-side merging, so
+every existing search entry point returns the appended rows unchanged. The
+library never rebuilds implicitly: `RecomputeStrategy::{Ratio, Count, Manual}`
+accrue a gate reported through `AppendSummary::recompute_due` and
+`recompute_status()`; the caller rebuilds through `ArrowSpaceBuilder` and
+replaces the instance. With `storage` enabled, the gate counters and the
+last-used policy persist in the metadata JSON, so an appended index survives
+a store/reload cycle. Batches are all-or-nothing: a degenerate row under
+`AppendDegeneratePolicy::Error` (default) or a dimension mismatch fails the
+whole call with nothing promoted; `AllowRaw` stores finite raw lambdas and
+counts them. Cluster bookkeeping (`cluster_assignments`, `cluster_sizes`,
+`centroid_map`, `item_norms`) intentionally stays at base length until the
+caller rebuilds. Note: promotion copies the stored dense matrix per call
+(smartcore keeps `values` private), so throughput is amortised over batches;
+the per-row call shape at production scale is measured by the
+`arrowspace-benches` gate, not assumed.
+
+### Added — Multi-weight lambda-aware search (#198)
+
+New unconditional entry points in `arrowspace::search::multiweight`:
+`ArrowSpace::try_search_lambda_aware_multi`,
+`ArrowSpace::try_search_lambda_aware_hybrid_multi`, and
+`ArrowSpace::try_prepare_multi_search` returning a borrowing
+`PreparedSearch<'a>` handle (no mutable cache: a handle cannot straddle an
+append, enforced at compile time). One fused item walk scores every requested
+blend weight with per-weight bounded heaps, producing bit-identical index and
+score results (pinned via `f64::to_bits()`) to repeated single-weight calls,
+preserving weight order, duplicate weights, per-entry-point tie policy and
+the hybrid candidate-union semantics. Alpha validation raises the new
+`ArrowSpaceError::InvalidAlpha` (single-weight methods stay permissive).
+Ship gate: the speedup is established by the `arrowspace-benches` leg run
+against this release; no local timing evidence was taken.
+
+### Added — Feature-signal diffusion behind the default-off `feature-diffusion` feature (#225)
+
+`arrowspace::diffusion::FeatureWalk<'a>` runs a random-walk/diffusion of node
+signals over the existing combinatorial feature Laplacian
+(`P x = x - D^{-1} L x`, `P = D^{-1} W`, never materialised) with
+`WalkMode::{Ordinary, Lazy}`: `step_into` is allocation-free, `diffuse` reuses
+two buffers. Construction validates squareness, CSR layout, finite entries and
+the `L = D - W` contract through the cfg-gated
+`ArrowSpaceError::InvalidLaplacian`; isolated nodes keep their signal, zero
+steps are identity, and the degree-weighted signal sum is preserved. Graph
+wiring, builder defaults, Rayleigh scoring and Eugenio are unchanged. Runnable
+reference: `cargo run --features feature-diffusion --example
+feature_walk_diffusion`.
+
+### Changed — test tiers and CI
+
+Acceptance suites are tiered: fast deterministic tests (seed 3407) run in the
+default suite; scale tests (`10500x384` reference experiment, `20k x 384`
+parity sweeps) carry `#[ignore = "ci-long: ..."]` and run only in the new
+name-scoped `long-tests` CI job. CI gains build and test legs for `append`,
+`append,storage` and `feature-diffusion`.
+
+### Downstream notes
+
+- `pyarrowspace::map_arrow_error` matches the error enum exhaustively: it
+  needs one `InvalidAlpha => PyValueError` arm when moving off 0.30.x
+  (nothing breaks while pinned; `InvalidLaplacian` is feature-gated and
+  invisible to default builds).
+- An `append(items, policy)` binding is planned for pyarrowspace; the gate
+  metadata keys are documented in `arrowspace::append::GATE_KEYS`.
+
 ## [0.29.0] — added
 
 ### Added — Rayleigh filter-bank coordinates (#183)
