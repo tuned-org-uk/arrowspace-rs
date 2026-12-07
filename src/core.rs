@@ -52,7 +52,7 @@ use smartcore::linalg::basic::matrix::DenseMatrix;
 use sprs::CsMat;
 
 #[cfg(feature = "append")]
-use crate::append::AppendState;
+use crate::append::{AppendState, insert_gate_keys, read_gate_keys};
 use crate::builder::ConfigValue;
 use crate::error::ArrowSpaceError;
 #[cfg(feature = "filter_banks")]
@@ -785,8 +785,10 @@ impl ArrowSpace {
             sub_centroids: None,
             subcentroid_lambdas: None,
             item_norms: None,
+            // Gate keys travel with the config map when the writer had the
+            // `append` feature on; otherwise this is a fresh commit (#196).
             #[cfg(feature = "append")]
-            append_state: AppendState::committed(nitems),
+            append_state: read_gate_keys(&config, nitems),
         };
 
         debug!(
@@ -1941,6 +1943,9 @@ impl ArrowSpace {
             ConfigValue::F64(self.cluster_radius),
         );
 
+        #[cfg(feature = "append")]
+        insert_gate_keys(&mut config, &self.append_state);
+
         config
     }
 
@@ -2063,6 +2068,11 @@ impl ArrowSpace {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
+        // 5b. Recompute-gate state (#196). Metadata written before the feature
+        // has none of these keys and loads as freshly committed at `nitems`.
+        #[cfg(feature = "append")]
+        let append_state = read_gate_keys(&config, nitems);
+
         // 6. Build the ArrowSpace struct
         let mut aspace = Self {
             nfeatures,
@@ -2093,7 +2103,7 @@ impl ArrowSpace {
             subcentroid_lambdas: None,
             item_norms: None,
             #[cfg(feature = "append")]
-            append_state: AppendState::committed(nitems),
+            append_state,
         };
 
         // 7. Build sorted index

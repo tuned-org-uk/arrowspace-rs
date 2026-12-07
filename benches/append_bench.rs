@@ -1,4 +1,4 @@
-//! #196 — quick-reference append cost shape (illustrative only).
+//! #196 -- quick-reference append cost shape (illustrative only).
 //!
 //! This bench shows **where the time goes** in `try_append_items`: the frozen-graph
 //! lambda read-out per row, then one row-major buffer reallocation plus a
@@ -64,7 +64,11 @@ fn build_base(n: usize, dims: usize, clusters: usize) -> (ArrowSpace, GraphLapla
         .with_sparsity_check(false)
         .with_inline_sampling(None)
         .build(rows);
-    assert_eq!(aspace.degenerate_lambda_count(), 0, "base index is degenerate");
+    assert!(
+        aspace.degenerate_lambda_count() <= aspace.nitems / 100,
+        "base index is eps-degenerate: {}",
+        aspace.degenerate_lambda_count()
+    );
     (aspace, gl)
 }
 

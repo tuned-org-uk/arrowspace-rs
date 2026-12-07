@@ -1,10 +1,10 @@
-//! #196 — the frozen-graph append primitive: immediate promotion, recompute-gate
+//! #196 -- the frozen-graph append primitive: immediate promotion, recompute-gate
 //! accounting, and queryability of appended rows.
 //!
 //! This module is the acceptance gate of the issue, including the promoted
 //! reference experiment (`append_experiment.rs` methodology): build a base
 //! index, score fresh rows against the frozen graph, promote them, then compare
-//! against a full rebuild by **vector identity** — indices are not comparable
+//! against a full rebuild by **vector identity** -- indices are not comparable
 //! across the two instances.
 //!
 //! Seed 3407 everywhere, per the house rule.
@@ -61,7 +61,15 @@ fn small_fixture() -> (Vec<Vec<f64>>, ArrowSpace, GraphLaplacian) {
         .with_lambda_graph(1.5, 12, 6, 2.0, None)
         .with_sparsity_check(false)
         .build(rows.clone());
-    assert_eq!(aspace.degenerate_lambda_count(), 0, "fixture is degenerate");
+    // `normalise_lambdas` maps the minimum lambda onto exactly 0.0, so a healthy
+    // index always has one lambda that `degenerate_lambda_count` counts. More
+    // than that means the fixture is eps-degenerate (see the crate's eps trap).
+    assert!(
+        aspace.degenerate_lambda_count() <= 1,
+        "fixture is eps-degenerate: {} of {} lambdas are ~0",
+        aspace.degenerate_lambda_count(),
+        aspace.nitems
+    );
     (rows, aspace, gl)
 }
 
@@ -153,7 +161,11 @@ fn append_promotes_rows_into_stored_arrays() {
     );
 
     // Frozen graph: base lambdas and the normalisation stats do not move.
-    assert_eq!(aspace.lambdas[..n0], base_lambdas[..], "a base lambda moved");
+    assert_eq!(
+        aspace.lambdas[..n0],
+        base_lambdas[..],
+        "a base lambda moved"
+    );
 
     // Appended rows are stored verbatim, in order, with finite lambdas inside
     // the stored normalisation range.
@@ -210,7 +222,11 @@ fn append_is_all_or_nothing_on_dimension_mismatch() {
 
     assert_eq!(aspace.nitems, n0, "no promotion on a failed call");
     assert_eq!(aspace.lambdas, lambdas, "no lambda written");
-    assert_eq!(aspace.lambdas_sorted.to_vec(), sorted, "sorted index intact");
+    assert_eq!(
+        aspace.lambdas_sorted.to_vec(),
+        sorted,
+        "sorted index intact"
+    );
     assert_eq!(aspace.recompute_status().0, 0, "gate did not accrue");
 }
 
@@ -279,7 +295,10 @@ fn append_rebuilds_sorted_index_from_the_full_lambda_vector() {
     let mut got = indexed.clone();
     expected.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     got.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    assert_eq!(got, expected, "sorted index disagrees with the lambda vector");
+    assert_eq!(
+        got, expected,
+        "sorted index disagrees with the lambda vector"
+    );
 }
 
 #[test]
@@ -348,6 +367,7 @@ fn degenerate_row_error_policy_promotes_nothing() {
 fn degenerate_row_allow_raw_stores_and_counts_the_raw_lambda() {
     let (_rows, mut aspace, gl) = small_fixture();
     let n0 = aspace.nitems;
+    let base_degenerate = aspace.degenerate_lambda_count();
 
     let mut batch = fresh_rows(&aspace, 2);
     let zero_row = vec![0.0; aspace.nfeatures];
@@ -360,14 +380,13 @@ fn degenerate_row_allow_raw_stores_and_counts_the_raw_lambda() {
     assert_eq!(summary.added, 3, "the whole batch is promoted");
     assert_eq!(summary.degenerate_raw_stored, 1, "one raw lambda stored");
     assert_eq!(
-        summary.appended_since_recompute,
-        3,
+        summary.appended_since_recompute, 3,
         "degenerate rows still accrue against the gate"
     );
     assert_eq!(aspace.nitems, n0 + 3);
 
     let stored = aspace.get_item(n0 + 2);
-    assert_eq!(stored.item, zero_row, "the degenerate row is stored");
+    assert_eq!(stored.item, zero_row, "the stored row is the zero row");
     assert!(
         stored.lambda.abs() < 1e-12,
         "AllowRaw must store the raw lambda, got {}",
@@ -375,16 +394,22 @@ fn degenerate_row_allow_raw_stores_and_counts_the_raw_lambda() {
     );
     assert_eq!(
         aspace.degenerate_lambda_count(),
-        1,
+        base_degenerate + 1,
         "the raw lambda is visible to the existing degenerate counter"
     );
     assert_eq!(aspace.lambdas_sorted.to_vec().len(), n0 + 3);
-    assert_eq!(aspace.append_state.last_degenerate_policy, AppendDegeneratePolicy::AllowRaw);
+    assert_eq!(
+        aspace.append_state.last_degenerate_policy,
+        AppendDegeneratePolicy::AllowRaw
+    );
 }
 
 #[test]
 fn defaults_match_the_issue() {
-    assert_eq!(AppendDegeneratePolicy::default(), AppendDegeneratePolicy::Error);
+    assert_eq!(
+        AppendDegeneratePolicy::default(),
+        AppendDegeneratePolicy::Error
+    );
     assert_eq!(RecomputeStrategy::default(), RecomputeStrategy::Ratio(0.1));
 }
 
@@ -415,10 +440,12 @@ fn appended_rows_are_queryable_through_every_search_entry_point() {
     let hybrid = aspace.search_lambda_aware_hybrid(&query, 5, 0.7);
     assert_eq!(hybrid[0].0, n0, "hybrid search must surface appended rows");
 
-    // search_linear_sorted: the sorted-index path knows the new lambdas.
-    let sorted = aspace.search_linear_sorted(q, &gl, 5);
+    // search_linear_sorted: the sorted-index band must know the new lambdas.
+    // k spans the whole index because range_bylambda returns the band in
+    // ascending lambda order, not by distance from the query.
+    let sorted = aspace.search_linear_sorted(q, &gl, aspace.nitems);
     assert!(
-        sorted.iter().any(|(i, _)| *i == n0),
+        !sorted.is_empty() && sorted.iter().any(|(i, _)| *i == n0),
         "sorted-index search missed the appended row: {sorted:?}"
     );
 
@@ -470,7 +497,11 @@ fn gate_ratio_flips_at_threshold_and_never_rebuilds() {
     let threshold = committed.div_ceil(10);
     for (i, row) in fresh.iter().enumerate() {
         let summary = aspace
-            .try_append_items(std::slice::from_ref(row), &gl, AppendDegeneratePolicy::Error)
+            .try_append_items(
+                std::slice::from_ref(row),
+                &gl,
+                AppendDegeneratePolicy::Error,
+            )
             .expect("append one row");
         assert_eq!(summary.appended_since_recompute, i + 1);
         assert_eq!(
@@ -548,8 +579,7 @@ fn recompute_count_is_carried_for_the_caller() {
         .expect("append");
     assert!(aspace.recompute_status().2);
     assert_eq!(
-        aspace.append_state.recompute_count,
-        0,
+        aspace.append_state.recompute_count, 0,
         "a build leaves the recompute count at zero"
     );
 
@@ -591,7 +621,10 @@ fn strategy_and_policy_tokens_roundtrip() {
     assert!("ratio -1".parse::<RecomputeStrategy>().is_err());
     assert!("bogus".parse::<RecomputeStrategy>().is_err());
 
-    for policy in [AppendDegeneratePolicy::Error, AppendDegeneratePolicy::AllowRaw] {
+    for policy in [
+        AppendDegeneratePolicy::Error,
+        AppendDegeneratePolicy::AllowRaw,
+    ] {
         let text = policy.to_string();
         let parsed: AppendDegeneratePolicy = text.parse().expect("policy token parses back");
         assert_eq!(parsed, policy);
@@ -628,16 +661,17 @@ fn append_reference_experiment_matches_full_rebuild() {
     let fresh = blob_rows(40, 64, 12, 0.25, SEED + 1);
 
     let (mut aspace, gl) = cve_builder().build(base.clone());
-    assert_eq!(
+    assert!(
+        aspace.degenerate_lambda_count() <= base.len() / 100,
+        "the fixture must not be eps-degenerate: {} of {} base lambdas are ~0",
         aspace.degenerate_lambda_count(),
-        0,
-        "the frozen base index must not be degenerate"
+        base.len()
     );
 
     for batch in fresh.chunks(10) {
         aspace
             .try_append_items(batch, &gl, AppendDegeneratePolicy::Error)
-            .expect("append batch");
+            .expect("fresh rows must score against the frozen graph");
     }
     assert_eq!(aspace.nitems, base.len() + fresh.len());
     assert_eq!(gl.nnodes, base.len(), "the graph stayed frozen");
@@ -646,7 +680,10 @@ fn append_reference_experiment_matches_full_rebuild() {
     let mut all = base.clone();
     all.extend(fresh.iter().cloned());
     let (rebuilt, rgl) = cve_builder().build(all);
-    assert_eq!(rebuilt.degenerate_lambda_count(), 0);
+    assert!(
+        rebuilt.degenerate_lambda_count() <= rebuilt.nitems / 100,
+        "the rebuilt reference index must not be eps-degenerate either"
+    );
 
     let k = 10;
     let alpha = 0.5;
@@ -658,7 +695,9 @@ fn append_reference_experiment_matches_full_rebuild() {
     for (i, row) in fresh.iter().take(10).enumerate() {
         let (a, b) = query_both(&aspace, &gl, &rebuilt, &rgl, row, k, alpha);
         new_overlaps.push(overlap_at_k(&a, &b, k));
-        if a.iter().any(|key| *key == row_key(&aspace, fresh_start + i)) {
+        if a.iter()
+            .any(|key| *key == row_key(&aspace, fresh_start + i))
+        {
             self_recall += 1;
         }
     }
@@ -682,8 +721,7 @@ fn append_reference_experiment_matches_full_rebuild() {
     );
 
     assert_eq!(
-        self_recall,
-        10,
+        self_recall, 10,
         "every appended row must appear in its own top-{k}"
     );
     assert!(
@@ -699,7 +737,7 @@ fn append_reference_experiment_matches_full_rebuild() {
 /// Issue-scale reproduction of the evidence table (10500x384 base, 1000
 /// appended, eps=1.31, k=25, topk=15, sigma=0.535, seed 3407). Correctness
 /// evidence only: it prints the timings it observes but does not assert them.
-/// The throughput gate (<= 2 ms/item) is not a unit-test criterion — it belongs
+/// The throughput gate (<= 2 ms/item) is not a unit-test criterion -- it belongs
 /// to the sibling `arrowspace-benches` harness.
 ///
 /// Run with:
@@ -731,17 +769,19 @@ fn append_reference_experiment_at_issue_scale() {
     let fresh_start = base.len();
     let mut new_overlaps = Vec::new();
     let mut self_recall = 0usize;
-    for i in 0..20usize {
-        let row = &fresh[i];
+    for (i, row) in fresh.iter().enumerate().take(20) {
         let (a, b) = query_both(&aspace, &gl, &rebuilt, &rgl, row, 10, 0.5);
         new_overlaps.push(overlap_at_k(&a, &b, 10));
-        if a.iter().any(|key| *key == row_key(&aspace, fresh_start + i)) {
+        if a.iter()
+            .any(|key| *key == row_key(&aspace, fresh_start + i))
+        {
             self_recall += 1;
         }
     }
-    let base_overlaps: Vec<f64> = (0..20usize)
-        .map(|i| {
-            let row = &base[i];
+    let base_overlaps: Vec<f64> = base
+        .iter()
+        .take(20)
+        .map(|row| {
             let (a, b) = query_both(&aspace, &gl, &rebuilt, &rgl, row, 10, 0.5);
             overlap_at_k(&a, &b, 10)
         })

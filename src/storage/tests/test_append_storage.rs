@@ -1,4 +1,4 @@
-//! #196 — `append` + `storage` interplay: the recompute-gate state must survive
+//! #196 -- `append` + `storage` interplay: the recompute-gate state must survive
 //! a store/reload cycle, and search results must be identical across it.
 //!
 //! No new artifact files: `lambdas.parquet` already carries base + appended
@@ -62,8 +62,7 @@ fn persist(aspace: &ArrowSpace, dir: &std::path::Path, dataset: &str) {
     save_arrowspace(aspace, dir, dataset).expect("save arrowspace metadata");
     save_dense_matrix(&aspace.data, dir, &format!("{dataset}-raw_input"), None)
         .expect("save raw input");
-    save_lambda(&aspace.lambdas, dir, &format!("{dataset}-lambdas"), None)
-        .expect("save lambdas");
+    save_lambda(&aspace.lambdas, dir, &format!("{dataset}-lambdas"), None).expect("save lambdas");
 }
 
 fn indices(hits: &[(usize, f64)]) -> Vec<usize> {
@@ -84,7 +83,10 @@ fn append_gate_state_survives_store_and_reload() {
     aspace
         .try_append_items(&fresh, &gl, AppendDegeneratePolicy::AllowRaw)
         .expect("append");
-    assert!(aspace.recompute_status().2, "count gate tripped before restart");
+    assert!(
+        aspace.recompute_status().2,
+        "count gate tripped before restart"
+    );
 
     persist(&aspace, dir.path(), dataset);
     let loaded = ArrowSpace::new_from_storage(dir.path(), dataset).expect("reload");
@@ -120,17 +122,32 @@ fn append_gate_state_survives_store_and_reload() {
         );
     }
 
-    // Identical search results across the restart: a reload is not a rebuild.
+    // Identical search answers across the restart for an identical prepared
+    // query: this pins the persisted arrays (rows, lambdas, sorted index),
+    // which is what a reload restores. The query lambda is prepared once
+    // because `new_from_storage` does not restore the second-order signals
+    // graph, so a reloaded index scores queries against `gl.matrix` instead -
+    // a storage-layer property that predates #196 and that append inherits.
     let q = &fresh[0];
-    let before = aspace
+    let lam = aspace
         .try_prepare_query_item(q, &gl)
-        .map(|lam| indices(&aspace.try_search_lambda_aware(&ArrowItem::new(q, lam), 10, 0.7).unwrap()))
-        .expect("search before restart");
-    let after = loaded
-        .try_prepare_query_item(q, &gl)
-        .map(|lam| indices(&loaded.try_search_lambda_aware(&ArrowItem::new(q, lam), 10, 0.7).unwrap()))
-        .expect("search after restart");
+        .expect("query lambda before restart");
+    let query = ArrowItem::new(q, lam);
+    let before = indices(
+        &aspace
+            .try_search_lambda_aware(&query, 10, 0.7)
+            .expect("search before restart"),
+    );
+    let after = indices(
+        &loaded
+            .try_search_lambda_aware(&query, 10, 0.7)
+            .expect("search after restart"),
+    );
     assert_eq!(before, after, "search results changed across the restart");
+    assert!(
+        before.contains(&base.len()),
+        "the first appended row must be searchable after reload"
+    );
 }
 
 #[test]
@@ -148,18 +165,32 @@ fn metadata_json_carries_the_append_keys() {
 
     save_arrowspace(&aspace, dir.path(), dataset).expect("save");
     let json: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.path().join(format!("{dataset}-arrowspace_metadata.json")))
-            .expect("read metadata"),
+        &std::fs::read_to_string(
+            dir.path()
+                .join(format!("{dataset}-arrowspace_metadata.json")),
+        )
+        .expect("read metadata"),
     )
     .expect("parse metadata");
 
-    assert_eq!(json["appended_since_recompute"], serde_json::json!("Usize(2)"));
-    assert_eq!(json["committed_nitems"], serde_json::json!(format!("Usize({})", base.len())));
-    assert_eq!(json["recompute_count"], serde_json::json!("Usize(0)"));
-    assert_eq!(json["recompute_strategy"], serde_json::json!("String(\"ratio 0.1\")"));
+    // ConfigValue is an externally tagged enum, so each gate key serialises as
+    // `{"Variant": value}` -- the same shape the pre-existing keys use.
+    assert_eq!(
+        json["appended_since_recompute"],
+        serde_json::json!({ "Usize": 2 })
+    );
+    assert_eq!(
+        json["committed_nitems"],
+        serde_json::json!({ "Usize": base.len() })
+    );
+    assert_eq!(json["recompute_count"], serde_json::json!({ "Usize": 0 }));
+    assert_eq!(
+        json["recompute_strategy"],
+        serde_json::json!({ "String": "ratio 0.1" })
+    );
     assert_eq!(
         json["append_degenerate_policy"],
-        serde_json::json!("String(\"error\")")
+        serde_json::json!({ "String": "error" })
     );
 }
 
@@ -175,24 +206,29 @@ fn pre_append_metadata_still_loads_with_defaults() {
     // Write metadata without the gate keys: files produced before #196 must
     // keep loading, and the gate must come back in its initial state.
     let mut config: HashMap<String, ConfigValue> = aspace.arrowspace_config_typed();
-    for key in [
-        "appended_since_recompute",
-        "committed_nitems",
-        "recompute_count",
-        "recompute_strategy",
-        "append_degenerate_policy",
-    ] {
+    for key in crate::append::GATE_KEYS {
         config.remove(key);
     }
     std::fs::write(
-        dir.path().join(format!("{dataset}-arrowspace_metadata.json")),
+        dir.path()
+            .join(format!("{dataset}-arrowspace_metadata.json")),
         serde_json::to_string_pretty(&config).expect("serialise"),
     )
     .expect("write metadata");
-    save_dense_matrix(&aspace.data, dir.path(), &format!("{dataset}-raw_input"), None)
-        .expect("save raw input");
-    save_lambda(&aspace.lambdas, dir.path(), &format!("{dataset}-lambdas"), None)
-        .expect("save lambdas");
+    save_dense_matrix(
+        &aspace.data,
+        dir.path(),
+        &format!("{dataset}-raw_input"),
+        None,
+    )
+    .expect("save raw input");
+    save_lambda(
+        &aspace.lambdas,
+        dir.path(),
+        &format!("{dataset}-lambdas"),
+        None,
+    )
+    .expect("save lambdas");
 
     let loaded = ArrowSpace::new_from_storage(dir.path(), dataset).expect("reload legacy");
     assert_eq!(loaded.nitems, 60);
@@ -237,32 +273,28 @@ fn explicit_gate_keys_are_restored_verbatim() {
         ConfigValue::String("allow_raw".to_string()),
     );
     std::fs::write(
-        dir.path().join(format!("{dataset}-arrowspace_metadata.json")),
+        dir.path()
+            .join(format!("{dataset}-arrowspace_metadata.json")),
         serde_json::to_string_pretty(&config).expect("serialise"),
     )
     .expect("write metadata");
 
     // 60 rows of data and 60 lambdas, to satisfy the load-side checks.
     let mut flat: Vec<f64> = aspace.data.iterator(0).copied().collect();
-    flat.extend(
-        blob_rows(10, 8, 3, 0.12, SEED + 2)
-            .into_iter()
-            .flatten(),
-    );
+    flat.extend(blob_rows(10, 8, 3, 0.12, SEED + 2).into_iter().flatten());
     let data = DenseMatrix::new(60, 8, flat, false).expect("row-major 60x8");
     save_dense_matrix(&data, dir.path(), &format!("{dataset}-raw_input"), None)
         .expect("save raw input");
     let mut lambdas = aspace.lambdas.clone();
     lambdas.extend(std::iter::repeat_n(0.5, 10));
-    save_lambda(&lambdas, dir.path(), &format!("{dataset}-lambdas"), None)
-        .expect("save lambdas");
+    save_lambda(&lambdas, dir.path(), &format!("{dataset}-lambdas"), None).expect("save lambdas");
 
     let loaded = ArrowSpace::new_from_storage(dir.path(), dataset).expect("reload");
     assert_eq!(loaded.nitems, 60);
     assert_eq!(
         loaded.recompute_status(),
-        (10, 50, false),
-        "stored counters win over derived defaults (10 / 50 < 0.2)"
+        (10, 50, true),
+        "stored counters win over derived defaults (10 of 50 committed == Ratio(0.2) trips)"
     );
     assert_eq!(loaded.append_state.recompute_count, 2);
     assert_eq!(loaded.append_state.strategy, RecomputeStrategy::Ratio(0.2));
