@@ -176,6 +176,38 @@ println!("{:?}", results);
 
 ```
 
+### Blend sweeps: multi-weight search
+
+A sweep over blend weights against one index can be fused into a single item
+walk: each query-item cosine and lambda component is computed once and every
+requested weight keeps its own bounded top-k state. `out[w]` is bit-identical to
+the single-weight call at `alphas[w]`.
+
+```rust
+use arrowspace::builder::ArrowSpaceBuilder;
+
+// prepare the query once: projection, lambda read-out and validation
+let prepared = aspace
+    .try_prepare_multi_search(&[1.5, 2.5, 2.0], &graph)
+    .expect("valid query");
+
+// one pass for all three blend weights, under either policy
+let blended = prepared
+    .try_search_multi(10, &[0.0, 0.5, 1.0])
+    .expect("weights in [0, 1]");
+let recalled = prepared
+    .try_search_hybrid_multi(10, &[0.0, 0.5, 1.0])
+    .expect("weights in [0, 1]");
+assert_eq!(blended.len(), 3);
+assert_eq!(recalled.len(), 3);
+```
+
+The handle borrows the index, so the borrow checker rejects any mutation while
+it is alive: prepared state cannot go stale, and nothing is cached on
+`ArrowSpace`. Callers that already hold an `ArrowItem` can skip the handle and
+call `try_search_lambda_aware_multi` or `try_search_lambda_aware_hybrid_multi`
+directly. The single-weight methods are unchanged and stay the reference.
+
 ## Main Features (spectral graph construction and search)
 
 - Data structure for vector search:
