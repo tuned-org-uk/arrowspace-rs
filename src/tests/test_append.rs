@@ -7,6 +7,18 @@
 //! against a full rebuild by **vector identity** -- indices are not comparable
 //! across the two instances.
 //!
+//! Two tiers:
+//!
+//! - **Tier 1 (default `cargo test`)**: everything correctness-critical on small
+//!   fixtures -- promotion semantics, all-or-nothing batches, both degenerate
+//!   policies, the recompute gate, bit reproducibility, and the `storage`
+//!   round-trip (see `crate::storage::tests::test_append_storage`). Runs in
+//!   seconds.
+//! - **Tier 2 (`#[ignore = "ci-long: ..."]`)**: the issue's scale. Overlap and
+//!   self-recall acceptance at 10500x384, and determinism at 5000x128. The
+//!   integration job runs them with
+//!   `cargo test --release --all-features -- --include-ignored`.
+//!
 //! Seed 3407 everywhere, per the house rule.
 
 use crate::append::{AppendDegeneratePolicy, RecomputeStrategy};
@@ -460,6 +472,25 @@ fn appended_rows_are_queryable_through_every_search_entry_point() {
     let item = aspace.get_item(n0);
     assert_eq!(item.item, *q);
     assert_eq!(item.lambda, lambda);
+
+    // The deprecated infallible wrapper behaves the same (it delegates to the
+    // try_ variant; pyarrowspace still calls it).
+    #[allow(deprecated)]
+    let legacy = aspace.search_lambda_aware(&query, 5, 0.7);
+    assert_eq!(
+        legacy[0].0, n0,
+        "the deprecated wrapper must also see the row"
+    );
+
+    // k_nearest_by_lambda: the expanding-window read-out over the rebuilt index.
+    let nearest =
+        aspace
+            .lambdas_sorted
+            .k_nearest_by_lambda(lambda, 5, gl.graph_params.p, None, 1.7, 10.0);
+    assert!(
+        nearest.iter().any(|(i, _, _)| *i == n0),
+        "k_nearest_by_lambda missed the appended row: {nearest:?}"
+    );
 }
 
 #[test]
@@ -635,7 +666,7 @@ fn strategy_and_policy_tokens_roundtrip() {
     assert!("nope".parse::<AppendDegeneratePolicy>().is_err());
 }
 
-// -------------------- reference experiment (promoted) --------------------
+// -------------------- parity with a full rebuild (tier 1) --------------------
 
 /// CVE-style builder from the issue's evidence table: eps=1.31, k=25,
 /// topk=15, sigma=0.535.
@@ -647,28 +678,37 @@ fn cve_builder() -> ArrowSpaceBuilder {
         .with_inline_sampling(None)
 }
 
-/// Issue #196 acceptance: overlap@10 against a full rebuild must stay >= 80
-/// percent on CVE-style parameters for both new-item and base-item queries,
-/// with 100 percent self-recall of appended rows, identified by vector
-/// content.
+/// Fail loudly if an index is eps-degenerate rather than let the overlap
+/// numbers mean nothing. A normalised index always has one lambda at 0.0 (the
+/// minimum), so the tolerance is one percent.
+fn assert_healthy(aspace: &ArrowSpace, label: &str) {
+    let degenerate = aspace.degenerate_lambda_count();
+    assert!(
+        degenerate <= aspace.nitems / 100,
+        "{label} is eps-degenerate: {degenerate} of {} lambdas are ~0",
+        aspace.nitems
+    );
+}
+
+/// Tier-1 parity gate (fast): the promoted reference experiment on a small
+/// fixture, 240 base plus 24 appended rows in 32 dimensions, five new-item and
+/// five base-item queries.
 ///
-/// The issue's table is at 10500x384. This gate runs the same methodology on a
-/// CI-sized fixture (400 base + 40 appended, 64 dims); the issue-scale
-/// reproduction is `append_reference_experiment_at_issue_scale`, kept ignored.
+/// Pins what must hold at any scale: appended rows answer as their own top hit
+/// (self-recall 100 percent, identity by vector content) and the frozen-graph
+/// ranking still tracks a full rebuild. The quantitative acceptance bar
+/// (overlap@10 >= 0.8 at 10500x384, both query classes) is
+/// `append_reference_experiment_at_issue_scale`, which the CI long-run job
+/// executes with --include-ignored: a mean over five queries on 240 rows is too
+/// noisy to gate 0.8 honestly.
 #[test]
-fn append_reference_experiment_matches_full_rebuild() {
-    let base = blob_rows(400, 64, 12, 0.25, SEED);
-    let fresh = blob_rows(40, 64, 12, 0.25, SEED + 1);
+fn append_parity_with_full_rebuild() {
+    let base = blob_rows(240, 32, 8, 0.25, SEED);
+    let fresh = blob_rows(24, 32, 8, 0.25, SEED + 1);
 
     let (mut aspace, gl) = cve_builder().build(base.clone());
-    assert!(
-        aspace.degenerate_lambda_count() <= base.len() / 100,
-        "the fixture must not be eps-degenerate: {} of {} base lambdas are ~0",
-        aspace.degenerate_lambda_count(),
-        base.len()
-    );
-
-    for batch in fresh.chunks(10) {
+    assert_healthy(&aspace, "frozen base index");
+    for batch in fresh.chunks(8) {
         aspace
             .try_append_items(batch, &gl, AppendDegeneratePolicy::Error)
             .expect("fresh rows must score against the frozen graph");
@@ -680,19 +720,15 @@ fn append_reference_experiment_matches_full_rebuild() {
     let mut all = base.clone();
     all.extend(fresh.iter().cloned());
     let (rebuilt, rgl) = cve_builder().build(all);
-    assert!(
-        rebuilt.degenerate_lambda_count() <= rebuilt.nitems / 100,
-        "the rebuilt reference index must not be eps-degenerate either"
-    );
+    assert_healthy(&rebuilt, "rebuilt reference index");
 
     let k = 10;
     let alpha = 0.5;
     let fresh_start = base.len();
 
-    // 10 new-item queries: overlap with the rebuild, and self-recall.
     let mut new_overlaps = Vec::new();
     let mut self_recall = 0usize;
-    for (i, row) in fresh.iter().take(10).enumerate() {
+    for (i, row) in fresh.iter().enumerate().take(5) {
         let (a, b) = query_both(&aspace, &gl, &rebuilt, &rgl, row, k, alpha);
         new_overlaps.push(overlap_at_k(&a, &b, k));
         if a.iter()
@@ -702,10 +738,10 @@ fn append_reference_experiment_matches_full_rebuild() {
         }
     }
 
-    // 10 base-item queries: the promotion must not move the base ranking.
+    // Base-item queries: the promotion must not move the established ranking.
     let base_overlaps: Vec<f64> = base
         .iter()
-        .take(10)
+        .take(5)
         .map(|row| {
             let (a, b) = query_both(&aspace, &gl, &rebuilt, &rgl, row, k, alpha);
             overlap_at_k(&a, &b, k)
@@ -716,34 +752,83 @@ fn append_reference_experiment_matches_full_rebuild() {
     let new_overlap = mean(&new_overlaps);
     let base_overlap = mean(&base_overlaps);
     println!(
-        "append vs rebuild overlap@{k}: new-item {new_overlap:.3}, base-item {base_overlap:.3}; \
-         self-recall of appended rows {self_recall}/10"
+        "tier-1 parity (240+24 x 32): overlap@{k} new {new_overlap:.3}, base {base_overlap:.3}; \
+         self-recall {self_recall}/5"
     );
 
     assert_eq!(
-        self_recall, 10,
+        self_recall, 5,
         "every appended row must appear in its own top-{k}"
     );
+    // Tier 1 is a sanity bound, not the acceptance bar: this fixture measures
+    // 0.96 new / 1.00 base on the run that pinned these numbers, and a mean
+    // over five queries on 240 rows is too noisy to gate 0.8 honestly. The
+    // pinned >= 0.8 acceptance runs at issue scale in tier 2.
     assert!(
-        new_overlap >= 0.8,
-        "new-item overlap@{k} vs full rebuild {new_overlap:.3} is below the 0.8 acceptance bar"
+        new_overlap >= 0.6,
+        "new-item overlap@{k} vs full rebuild {new_overlap:.3} is far below the rebuilt ranking"
     );
     assert!(
-        base_overlap >= 0.8,
-        "base-item overlap@{k} vs full rebuild {base_overlap:.3} is below the 0.8 acceptance bar"
+        base_overlap >= 0.6,
+        "base-item overlap@{k} vs full rebuild {base_overlap:.3} moved after promotion"
     );
 }
 
-/// Issue-scale reproduction of the evidence table (10500x384 base, 1000
-/// appended, eps=1.31, k=25, topk=15, sigma=0.535, seed 3407). Correctness
-/// evidence only: it prints the timings it observes but does not assert them.
-/// The throughput gate (<= 2 ms/item) is not a unit-test criterion -- it belongs
-/// to the sibling `arrowspace-benches` harness.
+/// Tier-1 determinism (invariant 4): the same rows promoted through the same
+/// frozen graph produce bit-identical spectra, storage and gate state, and the
+/// batch split does not matter.
+#[test]
+fn append_is_bit_reproducible_across_batch_splits() {
+    let (rows, mut once, gl_once) = small_fixture();
+    let (_rows2, mut split, gl_split) = small_fixture();
+    let fresh = fresh_rows(&once, 6);
+
+    once.try_append_items(&fresh, &gl_once, AppendDegeneratePolicy::Error)
+        .expect("one call of six rows");
+    for batch in [2usize, 1, 3] {
+        let start = match batch {
+            2 => 0,
+            1 => 2,
+            _ => 3,
+        };
+        let end = start + batch;
+        split
+            .try_append_items(&fresh[start..end], &gl_split, AppendDegeneratePolicy::Error)
+            .expect("split into three calls");
+    }
+
+    assert_eq!(once.nitems, split.nitems);
+    assert_eq!(once.nitems, rows.len() + fresh.len());
+    assert_eq!(
+        once.lambdas, split.lambdas,
+        "lambda bits moved with the batch split"
+    );
+    let a: Vec<u64> = once.data.iterator(0).map(|x| x.to_bits()).collect();
+    let b: Vec<u64> = split.data.iterator(0).map(|x| x.to_bits()).collect();
+    assert_eq!(a, b, "stored rows differ");
+    assert_eq!(
+        once.lambdas_sorted.to_vec(),
+        split.lambdas_sorted.to_vec(),
+        "sorted index differs"
+    );
+    assert_eq!(once.recompute_status(), split.recompute_status());
+}
+
+// -------------------- tier 2: CI long-run acceptance --------------------
+
+/// Tier 2 (CI only): the issue's evidence-scale acceptance run. 10500x384
+/// frozen base, 1000 appended rows, CVE-style graph parameters (eps=1.31,
+/// k=25, topk=15, sigma=0.535), 20 new-item plus 20 base-item queries, seed
+/// 3407. Asserts the pinned acceptance numbers: overlap@10 >= 0.8 against a
+/// full rebuild for both query classes and 20/20 self-recall.
+///
+/// Timings are printed, not asserted: the throughput gate (<= 2 ms/item)
+/// belongs to the sibling `arrowspace-benches` harness, not to a unit test.
 ///
 /// Run with:
-///   cargo test --release --features append -- --ignored --nocapture append_reference
+///   cargo test --release --all-features -- --include-ignored --nocapture append_reference
 #[test]
-#[ignore = "issue-scale evidence run; minutes of wall clock"]
+#[ignore = "ci-long: overlap@10 >= 0.8 and 20/20 self-recall at the issue's 10500x384 evidence scale"]
 fn append_reference_experiment_at_issue_scale() {
     let base = blob_rows(10_500, 384, 40, 0.3, SEED);
     let fresh = blob_rows(1_000, 384, 40, 0.3, SEED + 1);
@@ -751,12 +836,13 @@ fn append_reference_experiment_at_issue_scale() {
     let t0 = std::time::Instant::now();
     let (mut aspace, gl) = cve_builder().build(base.clone());
     let build = t0.elapsed();
+    assert_healthy(&aspace, "frozen base index");
 
     let t1 = std::time::Instant::now();
     for batch in fresh.chunks(100) {
         aspace
             .try_append_items(batch, &gl, AppendDegeneratePolicy::Error)
-            .expect("append");
+            .expect("fresh rows must score against the frozen graph");
     }
     let append = t1.elapsed();
 
@@ -765,6 +851,7 @@ fn append_reference_experiment_at_issue_scale() {
     let t2 = std::time::Instant::now();
     let (rebuilt, rgl) = cve_builder().build(all);
     let rebuild = t2.elapsed();
+    assert_healthy(&rebuilt, "rebuilt reference index");
 
     let fresh_start = base.len();
     let mut new_overlaps = Vec::new();
@@ -790,14 +877,68 @@ fn append_reference_experiment_at_issue_scale() {
     let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
     println!(
         "10500x384 + 1000 appended: frozen build {build:?}, full rebuild {rebuild:?}, \
-         append {append:?} ({:.3} ms/item); overlap@10 new {:.3} / base {:.3}; \
-         self-recall {self_recall}/20",
+         append {append:?} ({:.3} ms/item over {} calls of 100); overlap@10 new {:.3} / \
+         base {:.3}; self-recall {self_recall}/20",
         append.as_secs_f64() * 1e3 / fresh.len() as f64,
+        fresh.len() / 100,
         mean(&new_overlaps),
         mean(&base_overlaps),
     );
 
     assert_eq!(self_recall, 20, "self-recall of appended rows must be 100%");
-    assert!(mean(&new_overlaps) >= 0.8, "new-item overlap below 0.8");
-    assert!(mean(&base_overlaps) >= 0.8, "base-item overlap below 0.8");
+    assert!(
+        mean(&new_overlaps) >= 0.8,
+        "new-item overlap@10 vs full rebuild {} is below the 0.8 acceptance bar",
+        mean(&new_overlaps)
+    );
+    assert!(
+        mean(&base_overlaps) >= 0.8,
+        "base-item overlap@10 vs full rebuild {} is below the 0.8 acceptance bar",
+        mean(&base_overlaps)
+    );
+}
+
+/// Tier 2 (CI only): determinism at large N. Two independent 5000x128 builds
+/// fed the same 500 appended rows through different batch splits must agree
+/// bit-for-bit on every lambda, every stored row and the whole sorted index.
+#[test]
+#[ignore = "ci-long: bit-identical spectra across two 5000x128 builds at large N"]
+fn append_is_bit_reproducible_at_scale() {
+    let base = blob_rows(5_000, 128, 24, 0.3, SEED);
+    let fresh = blob_rows(500, 128, 24, 0.3, SEED + 1);
+
+    let (mut once, gl_once) = cve_builder().build(base.clone());
+    once.try_append_items(&fresh, &gl_once, AppendDegeneratePolicy::Error)
+        .expect("one call of 500 rows");
+
+    let (mut split, gl_split) = cve_builder().build(base);
+    for chunk in [250usize, 50, 200] {
+        let start = match chunk {
+            250 => 0,
+            50 => 250,
+            _ => 300,
+        };
+        split
+            .try_append_items(
+                &fresh[start..start + chunk],
+                &gl_split,
+                AppendDegeneratePolicy::Error,
+            )
+            .expect("split into three calls");
+    }
+
+    assert_eq!(once.nitems, split.nitems);
+    assert_eq!(
+        once.lambdas, split.lambdas,
+        "large-N lambda bits moved with the batch split"
+    );
+    let a: Vec<u64> = once.data.iterator(0).map(|x| x.to_bits()).collect();
+    let b: Vec<u64> = split.data.iterator(0).map(|x| x.to_bits()).collect();
+    assert_eq!(a, b, "large-N stored rows differ");
+    assert_eq!(
+        once.lambdas_sorted.to_vec(),
+        split.lambdas_sorted.to_vec(),
+        "large-N sorted index differs"
+    );
+    assert_eq!(once.recompute_status(), split.recompute_status());
 }

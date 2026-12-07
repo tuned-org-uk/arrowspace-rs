@@ -4,6 +4,10 @@
 //! No new artifact files: `lambdas.parquet` already carries base + appended
 //! lambdas as one vector, and the gate counters ride in the arrowspace metadata
 //! JSON written by `save_arrowspace`.
+//!
+//! Tier 1: every test here builds a fixture of at most 120 rows, so the whole
+//! module runs in a couple of seconds under `cargo test --features
+//! append,storage --lib append`.
 
 use super::super::parquet::{
     load_dense_matrix, load_lambda, save_arrowspace, save_dense_matrix, save_lambda,
