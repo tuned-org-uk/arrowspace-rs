@@ -130,7 +130,6 @@ use crate::graph::GraphLaplacian;
 /// with zero slack. The slack exists for matrices that were round-tripped or
 /// assembled elsewhere, where float summation order can differ from the
 /// stored diagonal by a few ULPs.
-#[allow(dead_code)] // scaffold: consumed by try_from_matrix validation
 const VALIDATION_TOL: f64 = 1e-9;
 
 /// Mixing rule applied by each diffusion step.
@@ -155,15 +154,11 @@ pub enum WalkMode {
 pub struct FeatureWalk<'a> {
     /// The feature Laplacian `L = D - W` in CSR layout; rows are node
     /// neighborhoods with the diagonal degree stored among them.
-    // Scaffold: consumed by the step kernels added in the implementation
-    // commit; kept unpopulated-but-declared so the API surface is final.
-    #[allow(dead_code)]
     matrix: &'a CsMat<f64>,
     /// Cached diagonal degrees `d_i = L_ii`, indexed by node.
     degrees: Vec<f64>,
     /// Cached inverse degrees `1 / d_i`, with `0.0` for isolated nodes so a
     /// multiply alone neutralises the Laplacian term there.
-    #[allow(dead_code)]
     inv_degrees: Vec<f64>,
 }
 
@@ -239,12 +234,79 @@ impl<'a> FeatureWalk<'a> {
     /// Costs one pass over the non-zeros plus one mirror lookup per upper
     /// triangle entry; it runs at construction, never per step.
     pub fn try_from_matrix(matrix: &'a CsMat<f64>) -> Result<Self, ArrowSpaceError> {
-        // Scaffold: validation lands with the step kernels; accept the
-        // matrix shape so tests exercise the walk API surface.
+        let (rows, cols) = matrix.shape();
+        if rows != cols {
+            return Err(invalid_laplacian("matrix is not square"));
+        }
+        if rows == 0 {
+            return Err(invalid_laplacian("matrix has no nodes"));
+        }
+        if !matrix.is_csr() {
+            return Err(invalid_laplacian(
+                "matrix is not CSR; rows must be contiguous node neighborhoods",
+            ));
+        }
+
+        // Pass 1: per-row sign / finiteness checks and the L = D - W degree
+        // contract. Fixed column order keeps the scan deterministic.
+        let mut degrees = vec![0.0f64; rows];
+        for (i, row) in matrix.outer_iterator().enumerate() {
+            let mut diag = 0.0f64;
+            let mut weight_sum = 0.0f64; // off-diagonal W_ij = -L_ij >= 0
+            for (j, &value) in row.iter() {
+                if !value.is_finite() {
+                    return Err(invalid_laplacian(
+                        "matrix contains non-finite weights (NaN or Infinity)",
+                    ));
+                }
+                if i == j {
+                    if value < 0.0 {
+                        return Err(invalid_laplacian("negative diagonal degree"));
+                    }
+                    diag = value;
+                } else {
+                    if value > 0.0 {
+                        return Err(invalid_laplacian(
+                            "positive off-diagonal entry (negative edge weight)",
+                        ));
+                    }
+                    weight_sum += -value;
+                }
+            }
+            if (diag - weight_sum).abs() > VALIDATION_TOL * diag.max(1.0) {
+                return Err(invalid_laplacian(
+                    "diagonal degree differs from the row's edge-weight sum (L != D - W)",
+                ));
+            }
+            degrees[i] = diag;
+        }
+
+        // Pass 2: symmetry. Scan stored upper-triangle entries and binary
+        // search the mirror via CsMat::get; construction-time cost only.
+        // Without symmetry, sum_i d_i * x_i would not be walk-invariant.
+        for (i, row) in matrix.outer_iterator().enumerate() {
+            for (j, &value) in row.iter() {
+                if i >= j {
+                    continue;
+                }
+                let mirror = matrix.get(j, i).copied().unwrap_or(0.0);
+                if (mirror - value).abs() > VALIDATION_TOL * value.abs().max(1.0) {
+                    return Err(invalid_laplacian("matrix is not symmetric"));
+                }
+            }
+        }
+
+        // Flat-first inverse cache: 1/d per node, 0.0 for isolated nodes so
+        // the degree term annihilates without a branch in the matvec.
+        let inv_degrees = degrees
+            .iter()
+            .map(|&d| if d > 0.0 { 1.0 / d } else { 0.0 })
+            .collect();
+
         Ok(Self {
             matrix,
-            degrees: vec![0.0; matrix.shape().0],
-            inv_degrees: Vec::new(),
+            degrees,
+            inv_degrees,
         })
     }
 
@@ -298,7 +360,8 @@ impl<'a> FeatureWalk<'a> {
     /// ] {
     ///     tm.add_triplet(i, j, v);
     /// }
-    /// let walk = FeatureWalk::try_from_matrix(&tm.to_csr()).unwrap();
+    /// let laplacian = tm.to_csr();
+    /// let walk = FeatureWalk::try_from_matrix(&laplacian).unwrap();
     ///
     /// let input = [1.0, 0.0, 0.0];
     /// let mut output = [0.0; 3];
@@ -311,9 +374,6 @@ impl<'a> FeatureWalk<'a> {
         output: &mut [f64],
         mode: WalkMode,
     ) -> Result<(), ArrowSpaceError> {
-        // Scaffold: identity step so the acceptance tests exercise the real
-        // call shapes before the transition kernel lands.
-        let _ = mode;
         self.validate_signal(input)?;
         if output.len() != self.n_nodes() {
             return Err(ArrowSpaceError::DimensionMismatch {
@@ -321,7 +381,29 @@ impl<'a> FeatureWalk<'a> {
                 got: output.len(),
             });
         }
-        output.copy_from_slice(input);
+
+        // P x = x - D^{-1} L x, one CSR row per node: a single graph-vector
+        // product over the stored non-zeros. No materialised P or W, no
+        // allocation (invariant #2: discrete graph-vector products only;
+        // invariant #3: sparse-first, flat-first).
+        for (i, row) in self.matrix.outer_iterator().enumerate() {
+            let xi = input[i];
+            if self.degrees[i] == 0.0 {
+                // Isolated node: no edges to walk along; the signal passes
+                // through unchanged in both modes.
+                output[i] = xi;
+                continue;
+            }
+            let mut lx = 0.0f64;
+            for (j, &l_ij) in row.iter() {
+                lx += l_ij * input[j];
+            }
+            let px = xi - lx * self.inv_degrees[i];
+            output[i] = match mode {
+                WalkMode::Ordinary => px,
+                WalkMode::Lazy => 0.5 * xi + 0.5 * px,
+            };
+        }
         Ok(())
     }
 
@@ -354,7 +436,8 @@ impl<'a> FeatureWalk<'a> {
     /// ] {
     ///     tm.add_triplet(i, j, v);
     /// }
-    /// let walk = FeatureWalk::try_from_matrix(&tm.to_csr()).unwrap();
+    /// let laplacian = tm.to_csr();
+    /// let walk = FeatureWalk::try_from_matrix(&laplacian).unwrap();
     ///
     /// // Zero steps: identity.
     /// assert_eq!(
@@ -375,10 +458,16 @@ impl<'a> FeatureWalk<'a> {
     ) -> Result<Vec<f64>, ArrowSpaceError> {
         self.validate_signal(input)?;
         let mut current = input.to_vec();
+        if steps == 0 {
+            return Ok(current);
+        }
+        // Exactly two buffers for the whole run: write the step into the
+        // scratch, then swap so the previous buffer becomes the next
+        // scratch. No allocation per step.
+        let mut scratch = vec![0.0; self.n_nodes()];
         for _ in 0..steps {
-            let mut next = current.clone();
-            self.step_into(&current, &mut next, mode)?;
-            current = next;
+            self.step_into(&current, &mut scratch, mode)?;
+            std::mem::swap(&mut current, &mut scratch);
         }
         Ok(current)
     }
@@ -396,4 +485,9 @@ impl<'a> FeatureWalk<'a> {
         }
         Ok(())
     }
+}
+
+/// Shorthand for the combinatorial-Laplacian validation error.
+fn invalid_laplacian(reason: &'static str) -> ArrowSpaceError {
+    ArrowSpaceError::InvalidLaplacian { reason }
 }
