@@ -47,6 +47,27 @@ let item_bands = aspace.band_energies_for_item(0);
 let query = aspace.try_prepare_query_item_with_bands(&[1.0, 2.0, 3.0], &graph)?;
 ```
 
+### Optional feature-signal diffusion
+
+`FeatureWalk` runs a random-walk / diffusion of node signals over the existing
+feature Laplacian `L = D - W` (`P x = x - D^{-1} L x`, never materialising `P`).
+This API is behind the default-off `feature-diffusion` feature; graph wiring,
+builder defaults, Rayleigh scoring and Eugenio behaviour are unchanged.
+
+```rust
+use arrowspace::builder::ArrowSpaceBuilder;
+use arrowspace::diffusion::{FeatureWalk, WalkMode};
+
+let (_, graph) = ArrowSpaceBuilder::new().build(vectors);
+// `graph.matrix` is the F x F feature-space Laplacian, so the walk acts on
+// signals with one value per feature dimension (issue #165 semantics).
+let walk = FeatureWalk::try_from_laplacian(&graph)?;
+let smoothed = walk.diffuse(&vectors[0], 3, WalkMode::Lazy)?;
+```
+
+Run `cargo run --features feature-diffusion --example feature_walk_diffusion`
+for a pinned path-graph trajectory plus a diffusion over a real builder graph.
+
 ### Requirements
 
 - Rust 1.90+ (edition 2024)
@@ -72,6 +93,7 @@ cargo build --release
 cargo run --example 01_compare_cosine
 cargo run --example 02_proteins_lookup
 cargo run --features filter_banks --example 04_filter_bank
+cargo run --features feature-diffusion --example feature_walk_diffusion
 ```
 
 ### Running Tests
