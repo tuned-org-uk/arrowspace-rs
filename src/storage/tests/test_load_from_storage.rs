@@ -152,6 +152,8 @@ fn setup_test_storage(storage_dir: &Path, dataset_name: &str) -> (usize, usize, 
         sub_centroids: None,
         subcentroid_lambdas: None,
         item_norms: None,
+        #[cfg(feature = "append")]
+        append_state: crate::append::AppendState::committed(nitems),
     };
 
     aspace.build_lambdas_sorted();

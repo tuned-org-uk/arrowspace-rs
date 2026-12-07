@@ -51,6 +51,8 @@ use smartcore::linalg::basic::arrays::{Array, Array2, MutArray};
 use smartcore::linalg::basic::matrix::DenseMatrix;
 use sprs::CsMat;
 
+#[cfg(feature = "append")]
+use crate::append::AppendState;
 use crate::builder::ConfigValue;
 use crate::error::ArrowSpaceError;
 #[cfg(feature = "filter_banks")]
@@ -451,6 +453,14 @@ pub struct ArrowSpace {
     /// Computed during build to accelerate cosine similarity in search.
     /// Only used when items have identical lambdas (same subcentroid).
     pub item_norms: Option<Vec<f64>>,
+
+    /// Frozen-graph append gate bookkeeping (`append` feature, issue #196).
+    ///
+    /// Crate-internal state behind `try_append_items`,
+    /// `set_recompute_strategy` and `recompute_status`. Persisted with the
+    /// other index metadata when `storage` is enabled too.
+    #[cfg(feature = "append")]
+    pub(crate) append_state: AppendState,
 }
 
 pub const TAUDEFAULT: TauMode = TauMode::Median;
@@ -499,6 +509,8 @@ impl Default for ArrowSpace {
             sub_centroids: None,
             subcentroid_lambdas: None,
             item_norms: None,
+            #[cfg(feature = "append")]
+            append_state: AppendState::default(),
         }
     }
 }
@@ -558,6 +570,8 @@ impl ArrowSpace {
             sub_centroids: None,
             subcentroid_lambdas: None,
             item_norms: None,
+            #[cfg(feature = "append")]
+            append_state: AppendState::committed(n_items),
         }
     }
 
@@ -771,6 +785,8 @@ impl ArrowSpace {
             sub_centroids: None,
             subcentroid_lambdas: None,
             item_norms: None,
+            #[cfg(feature = "append")]
+            append_state: AppendState::committed(nitems),
         };
 
         debug!(
@@ -833,6 +849,8 @@ impl ArrowSpace {
             sub_centroids: None,
             subcentroid_lambdas: None,
             item_norms: None,
+            #[cfg(feature = "append")]
+            append_state: AppendState::committed(n_items),
         }
     }
 
@@ -913,6 +931,8 @@ impl ArrowSpace {
             sub_centroids: None,
             subcentroid_lambdas: None,
             item_norms: None,
+            #[cfg(feature = "append")]
+            append_state: AppendState::committed(n_items),
         }
     }
 
@@ -960,6 +980,8 @@ impl ArrowSpace {
             sub_centroids: None,
             subcentroid_lambdas: None,
             item_norms: None,
+            #[cfg(feature = "append")]
+            append_state: AppendState::committed(nitems),
         }
     }
 
@@ -2070,6 +2092,8 @@ impl ArrowSpace {
             sub_centroids: None,
             subcentroid_lambdas: None,
             item_norms: None,
+            #[cfg(feature = "append")]
+            append_state: AppendState::committed(nitems),
         };
 
         // 7. Build sorted index

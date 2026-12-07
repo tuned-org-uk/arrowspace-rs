@@ -1,4 +1,6 @@
 mod test_arrow;
+#[cfg(feature = "append")]
+mod test_append;
 mod test_builder;
 pub mod test_data;
 mod test_dense_layout;
