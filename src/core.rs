@@ -51,6 +51,8 @@ use smartcore::linalg::basic::arrays::{Array, Array2, MutArray};
 use smartcore::linalg::basic::matrix::DenseMatrix;
 use sprs::CsMat;
 
+#[cfg(feature = "append")]
+use crate::append::{AppendState, insert_gate_keys, read_gate_keys};
 use crate::builder::ConfigValue;
 use crate::error::ArrowSpaceError;
 #[cfg(feature = "filter_banks")]
@@ -451,6 +453,14 @@ pub struct ArrowSpace {
     /// Computed during build to accelerate cosine similarity in search.
     /// Only used when items have identical lambdas (same subcentroid).
     pub item_norms: Option<Vec<f64>>,
+
+    /// Frozen-graph append gate bookkeeping (`append` feature, issue #196).
+    ///
+    /// Crate-internal state behind `try_append_items`,
+    /// `set_recompute_strategy` and `recompute_status`. Persisted with the
+    /// other index metadata when `storage` is enabled too.
+    #[cfg(feature = "append")]
+    pub(crate) append_state: AppendState,
 }
 
 pub const TAUDEFAULT: TauMode = TauMode::Median;
@@ -499,6 +509,8 @@ impl Default for ArrowSpace {
             sub_centroids: None,
             subcentroid_lambdas: None,
             item_norms: None,
+            #[cfg(feature = "append")]
+            append_state: AppendState::default(),
         }
     }
 }
@@ -558,6 +570,8 @@ impl ArrowSpace {
             sub_centroids: None,
             subcentroid_lambdas: None,
             item_norms: None,
+            #[cfg(feature = "append")]
+            append_state: AppendState::committed(n_items),
         }
     }
 
@@ -771,6 +785,10 @@ impl ArrowSpace {
             sub_centroids: None,
             subcentroid_lambdas: None,
             item_norms: None,
+            // Gate keys travel with the config map when the writer had the
+            // `append` feature on; otherwise this is a fresh commit (#196).
+            #[cfg(feature = "append")]
+            append_state: read_gate_keys(&config, nitems),
         };
 
         debug!(
@@ -833,6 +851,8 @@ impl ArrowSpace {
             sub_centroids: None,
             subcentroid_lambdas: None,
             item_norms: None,
+            #[cfg(feature = "append")]
+            append_state: AppendState::committed(n_items),
         }
     }
 
@@ -913,6 +933,8 @@ impl ArrowSpace {
             sub_centroids: None,
             subcentroid_lambdas: None,
             item_norms: None,
+            #[cfg(feature = "append")]
+            append_state: AppendState::committed(n_items),
         }
     }
 
@@ -960,6 +982,8 @@ impl ArrowSpace {
             sub_centroids: None,
             subcentroid_lambdas: None,
             item_norms: None,
+            #[cfg(feature = "append")]
+            append_state: AppendState::committed(nitems),
         }
     }
 
@@ -1919,6 +1943,9 @@ impl ArrowSpace {
             ConfigValue::F64(self.cluster_radius),
         );
 
+        #[cfg(feature = "append")]
+        insert_gate_keys(&mut config, &self.append_state);
+
         config
     }
 
@@ -2041,6 +2068,11 @@ impl ArrowSpace {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
+        // 5b. Recompute-gate state (#196). Metadata written before the feature
+        // has none of these keys and loads as freshly committed at `nitems`.
+        #[cfg(feature = "append")]
+        let append_state = read_gate_keys(&config, nitems);
+
         // 6. Build the ArrowSpace struct
         let mut aspace = Self {
             nfeatures,
@@ -2070,6 +2102,8 @@ impl ArrowSpace {
             sub_centroids: None,
             subcentroid_lambdas: None,
             item_norms: None,
+            #[cfg(feature = "append")]
+            append_state,
         };
 
         // 7. Build sorted index

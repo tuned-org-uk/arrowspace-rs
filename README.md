@@ -47,6 +47,32 @@ let item_bands = aspace.band_energies_for_item(0);
 let query = aspace.try_prepare_query_item_with_bands(&[1.0, 2.0, 3.0], &graph)?;
 ```
 
+### Optional append primitive
+
+`try_append_items` scores new rows against the frozen graph with the existing
+query machinery and promotes them into the stored arrays in the same call: no
+pending buffer, no search-side merging, so every existing search entry point
+returns the appended rows unchanged. This API is behind the default-off `append`
+feature; with the feature off the public API is unchanged.
+
+The library never rebuilds implicitly. It accrues a recompute gate
+(`Ratio`/`Count`/`Manual`) and reports `recompute_due`; the caller rebuilds
+through `ArrowSpaceBuilder` and replaces the instance. With `storage` enabled
+too, the gate counters persist in the arrowspace metadata JSON, so an appended
+index survives a store/reload cycle.
+
+```rust
+use arrowspace::append::AppendDegeneratePolicy;
+use arrowspace::builder::ArrowSpaceBuilder;
+
+let (mut aspace, graph) = ArrowSpaceBuilder::new().build(vectors);
+let summary = aspace
+    .try_append_items(&more_vectors, &graph, AppendDegeneratePolicy::Error)?;
+
+assert_eq!(summary.added, more_vectors.len());
+assert_eq!(aspace.nitems, summary.nitems);
+```
+
 ### Requirements
 
 - Rust 1.90+ (edition 2024)

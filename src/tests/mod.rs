@@ -1,3 +1,5 @@
+#[cfg(feature = "append")]
+mod test_append;
 mod test_arrow;
 mod test_builder;
 pub mod test_data;
