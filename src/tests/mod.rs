@@ -4,6 +4,8 @@ mod test_arrow;
 mod test_builder;
 pub mod test_data;
 mod test_dense_layout;
+#[cfg(feature = "feature-diffusion")]
+mod test_diffusion;
 mod test_error;
 #[cfg(feature = "filter_banks")]
 mod test_filter_bank;

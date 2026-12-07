@@ -60,6 +60,10 @@ filter_banks = []
 # Immediate-promotion append primitive (#196). Default-off while the surface
 # matures; the datastore layer (genefold-vd) is the first consumer.
 append = []
+# Opt-in feature-signal random walk / diffusion over the feature Laplacian
+# (issue #225). Default off; enabling it only adds the `diffusion` module and
+# the `ArrowSpaceError::InvalidLaplacian` variant.
+feature-diffusion = []
 storage = ["dep:parquet", "dep:uuid", "dep:arrow", "dep:serde_json", "dep:chrono", "dep:csv"]
 
 [lib]
@@ -69,6 +73,10 @@ crate-type = ["rlib"]
 [[example]]
 name = "04_filter_bank"
 required-features = ["filter_banks"]
+
+[[example]]
+name = "feature_walk_diffusion"
+required-features = ["feature-diffusion"]
 
 [workspace]
 
