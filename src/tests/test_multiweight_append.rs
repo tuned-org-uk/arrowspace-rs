@@ -17,7 +17,6 @@
 //!
 //! All tests are tier 1 (fast, deterministic, seed 3407).
 
-use super::*;
 use crate::append::{AppendDegeneratePolicy, RecomputeStrategy};
 use crate::builder::ArrowSpaceBuilder;
 use crate::core::{ArrowItem, ArrowSpace};

@@ -57,6 +57,18 @@ wiring, builder defaults, Rayleigh scoring and Eugenio are unchanged. Runnable
 reference: `cargo run --features feature-diffusion --example
 feature_walk_diffusion`.
 
+### Changed — smartcore 0.7.0 -> 0.8.0 (dependency)
+
+ArrowSpace uses only the kmeans, cosine-pair, linalg (arrays/matrix) and
+numerical-preprocessing surfaces; the 0.8 breaking changes (forest
+`MaxFeatures`, soft voting, model serialisation) do not touch this crate, and
+the tree type-checks unchanged. The 0.8 variance/`StandardScaler`
+numerical-stability work MAY shift pilot clustering outputs; the release CI
+determinism and quality tests are the adjudicator. Downstream: `DenseMatrix`
+appears in the public API (`ArrowSpace::data`), so consumers must move to
+smartcore 0.8 together with this release — pyarrowspace needs a coordinated
+`arrowspace 0.31 + smartcore ^0.8` bump (it is pinned `0.30.0 + ^0.6` today).
+
 ### Changed — test tiers and CI
 
 Acceptance suites are tiered: fast deterministic tests (seed 3407) run in the
