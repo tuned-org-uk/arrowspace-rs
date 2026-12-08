@@ -38,7 +38,31 @@ jobs:
         run: cargo build --all-features --target ${{ matrix.platform.target }}
       - name: Stable Build without features
         run: cargo build --target ${{ matrix.platform.target }}
+      - name: Stable Build with append feature
+        run: cargo build --features append --target ${{ matrix.platform.target }}
+      - name: Stable Build with append and storage
+        run: cargo build --features append,storage --target ${{ matrix.platform.target }}
+      - name: Stable Build with feature-diffusion
+        run: cargo build --features feature-diffusion --target ${{ matrix.platform.target }}
       - name: Tests
         run: cargo test --release --all-features
+      - name: Tests with append and storage
+        run: cargo test --release --features append,storage
       - name: Examples with all features
         run: cargo check --release --all-features --examples
+
+  # Tier-2 acceptance: the `#[ignore = "ci-long: ..."]` tests from the v0.31
+  # features (append #196, multiweight #198). Diffusion (#225) has none.
+  # Name-scoped so the pre-existing flaky ignored tests (test_simple_random_*,
+  # test_optimal_k_performance_large_dataset, ...) never gate a release PR.
+  long-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Ignored append suite
+        run: cargo test --release --all-features -- --include-ignored append
+      - name: Ignored multiweight suite
+        run: cargo test --release --all-features -- --include-ignored multiweight

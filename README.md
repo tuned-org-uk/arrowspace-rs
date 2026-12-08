@@ -47,6 +47,52 @@ let item_bands = aspace.band_energies_for_item(0);
 let query = aspace.try_prepare_query_item_with_bands(&[1.0, 2.0, 3.0], &graph)?;
 ```
 
+### Optional append primitive
+
+`try_append_items` scores new rows against the frozen graph with the existing
+query machinery and promotes them into the stored arrays in the same call: no
+pending buffer, no search-side merging, so every existing search entry point
+returns the appended rows unchanged. This API is behind the default-off `append`
+feature; with the feature off the public API is unchanged.
+
+The library never rebuilds implicitly. It accrues a recompute gate
+(`Ratio`/`Count`/`Manual`) and reports `recompute_due`; the caller rebuilds
+through `ArrowSpaceBuilder` and replaces the instance. With `storage` enabled
+too, the gate counters persist in the arrowspace metadata JSON, so an appended
+index survives a store/reload cycle.
+
+```rust
+use arrowspace::append::AppendDegeneratePolicy;
+use arrowspace::builder::ArrowSpaceBuilder;
+
+let (mut aspace, graph) = ArrowSpaceBuilder::new().build(vectors);
+let summary = aspace
+    .try_append_items(&more_vectors, &graph, AppendDegeneratePolicy::Error)?;
+
+assert_eq!(summary.added, more_vectors.len());
+assert_eq!(aspace.nitems, summary.nitems);
+```
+
+### Optional feature-signal diffusion
+
+`FeatureWalk` runs a random-walk / diffusion of node signals over the existing
+feature Laplacian `L = D - W` (`P x = x - D^{-1} L x`, never materialising `P`).
+This API is behind the default-off `feature-diffusion` feature; graph wiring,
+builder defaults, Rayleigh scoring and Eugenio behaviour are unchanged.
+
+```rust
+use arrowspace::builder::ArrowSpaceBuilder;
+use arrowspace::diffusion::{FeatureWalk, WalkMode};
+
+let (_, graph) = ArrowSpaceBuilder::new().build(vectors);
+// `graph.matrix` is the F x F feature-space Laplacian, so the walk acts on
+// signals with one value per feature dimension (issue #165 semantics).
+let walk = FeatureWalk::try_from_laplacian(&graph)?;
+let smoothed = walk.diffuse(&vectors[0], 3, WalkMode::Lazy)?;
+```
+
+Run `cargo run --features feature-diffusion --example feature_walk_diffusion`
+for a pinned path-graph trajectory plus a diffusion over a real builder graph.
 ### Requirements
 
 - Rust 1.90+ (edition 2024)
@@ -72,6 +118,7 @@ cargo build --release
 cargo run --example 01_compare_cosine
 cargo run --example 02_proteins_lookup
 cargo run --features filter_banks --example 04_filter_bank
+cargo run --features feature-diffusion --example feature_walk_diffusion
 ```
 
 ### Running Tests
@@ -128,6 +175,38 @@ let results = aspace
 println!("{:?}", results);
 
 ```
+
+### Blend sweeps: multi-weight search
+
+A sweep over blend weights against one index can be fused into a single item
+walk: each query-item cosine and lambda component is computed once and every
+requested weight keeps its own bounded top-k state. `out[w]` is bit-identical to
+the single-weight call at `alphas[w]`.
+
+```rust
+use arrowspace::builder::ArrowSpaceBuilder;
+
+// prepare the query once: projection, lambda read-out and validation
+let prepared = aspace
+    .try_prepare_multi_search(&[1.5, 2.5, 2.0], &graph)
+    .expect("valid query");
+
+// one pass for all three blend weights, under either policy
+let blended = prepared
+    .try_search_multi(10, &[0.0, 0.5, 1.0])
+    .expect("weights in [0, 1]");
+let recalled = prepared
+    .try_search_hybrid_multi(10, &[0.0, 0.5, 1.0])
+    .expect("weights in [0, 1]");
+assert_eq!(blended.len(), 3);
+assert_eq!(recalled.len(), 3);
+```
+
+The handle borrows the index, so the borrow checker rejects any mutation while
+it is alive: prepared state cannot go stale, and nothing is cached on
+`ArrowSpace`. Callers that already hold an `ArrowItem` can skip the handle and
+call `try_search_lambda_aware_multi` or `try_search_lambda_aware_hybrid_multi`
+directly. The single-weight methods are unchanged and stay the reference.
 
 ## Main Features (spectral graph construction and search)
 

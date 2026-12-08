@@ -380,7 +380,7 @@ dependencies = [
 
 [[package]]
 name = "arrowspace"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "approx 0.5.1",
  "arrow",
@@ -1743,9 +1743,9 @@ checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
 
 [[package]]
 name = "smartcore"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8027848a0450ef3014a0d4a76c94ab7ac70bd3f94cf77ea5bacb437ef4686ba8"
+checksum = "a2196cf491d76f21d4d1ffa24ea5c26b11c573dd2653609f8b066f6d7b06708a"
 dependencies = [
  "approx 0.5.1",
  "cfg-if",

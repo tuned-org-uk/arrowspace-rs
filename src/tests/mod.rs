@@ -1,7 +1,11 @@
+#[cfg(feature = "append")]
+mod test_append;
 mod test_arrow;
 mod test_builder;
 pub mod test_data;
 mod test_dense_layout;
+#[cfg(feature = "feature-diffusion")]
+mod test_diffusion;
 mod test_error;
 #[cfg(feature = "filter_banks")]
 mod test_filter_bank;
@@ -19,6 +23,9 @@ mod test_laplacian;
 mod test_laplacian_scaling;
 mod test_laplacian_unnormalised;
 mod test_motives;
+mod test_multiweight;
+#[cfg(feature = "append")]
+mod test_multiweight_append;
 mod test_querying_proj;
 mod test_reduction;
 mod test_sampling_seeded;
