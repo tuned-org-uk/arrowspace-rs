@@ -81,6 +81,10 @@ required-features = ["feature-diffusion"]
 [workspace]
 
 [[bench]]
+name = "pilot_solver"
+harness = false
+
+[[bench]]
 name = "index_compute_bench"
 harness = false
 

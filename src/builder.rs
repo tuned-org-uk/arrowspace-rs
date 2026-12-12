@@ -16,7 +16,8 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use crate::clustering::{
-    ClusteredOutput, ClusteringHeuristic, run_incremental_clustering_with_sampling,
+    ClusteredOutput, ClusteringHeuristic, ClusteringSolver,
+    run_incremental_clustering_with_sampling,
 };
 use crate::core::{ArrowSpace, TAUDEFAULT};
 #[cfg(feature = "filter_banks")]
@@ -136,6 +137,7 @@ pub struct ArrowSpaceBuilder {
     pub(crate) cluster_radius: f64,
     /// used for clustering and dimensionality reduction (if active)
     pub(crate) clustering_seed: Option<u64>,
+    pub(crate) clustering_solver: ClusteringSolver,
     pub(crate) deterministic_clustering: bool,
 
     /// dimensionality reduction with random projection (dafault false)
@@ -182,6 +184,7 @@ impl Default for ArrowSpaceBuilder {
             cluster_max_clusters: None, // will be set to nfeatures at build time
             cluster_radius: 1.0,
             clustering_seed: None,
+            clustering_solver: ClusteringSolver::default(),
             deterministic_clustering: false,
             // dim reduction
             use_dims_reduction: false,
@@ -193,6 +196,10 @@ impl Default for ArrowSpaceBuilder {
 }
 
 impl ClusteringHeuristic for ArrowSpaceBuilder {
+    fn clustering_solver(&self) -> ClusteringSolver {
+        self.clustering_solver
+    }
+
     fn start_clustering(&mut self, rows: Vec<Vec<f64>>) -> ClusteredOutput {
         let n_items = rows.len();
         let n_features = rows.first().map(|r| r.len()).unwrap_or(0);
@@ -610,6 +617,13 @@ impl ClusteringHeuristic for ArrowSpaceBuilder {
 }
 
 impl ArrowSpaceBuilder {
+    /// Select the solver for automatic cluster-count and radius selection.
+    /// Defaults to e-means. Use [`ClusteringSolver::KMeans`] for Lloyd k-means.
+    pub fn with_clustering_solver(mut self, solver: ClusteringSolver) -> Self {
+        self.clustering_solver = solver;
+        self
+    }
+
     pub fn new() -> Self {
         info!("Initializing new ArrowSpaceBuilder");
         Self::default()

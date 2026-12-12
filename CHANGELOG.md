@@ -4,6 +4,13 @@ All notable changes to `arrowspace` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [SemVer](https://semver.org/).
 
+## [0.32.0] — unreleased
+
+- Automatic cluster-count and radius selection now use Euclidean e-means by
+  default (#224). To reproduce the previous solver choice, use
+  `builder.with_clustering_solver(ClusteringSolver::KMeans)` with
+  `arrowspace::clustering::ClusteringSolver`.
+
 ## [0.31.0] — added
 
 ### Added — Append primitive behind the default-off `append` feature (#196)
