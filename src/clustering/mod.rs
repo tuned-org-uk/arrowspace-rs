@@ -31,18 +31,18 @@ mod emeans;
 
 /// Solver for automatic cluster-count selection and radius calibration.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PilotSolver {
+pub enum ClusteringSolver {
     /// Full-batch SmartCore k-means.
-    #[default]
-    Lloyd,
+    KMeans,
     /// Five-pass Euclidean mini-batch e-means.
+    #[default]
     EMeans,
 }
 
-impl PilotSolver {
+impl ClusteringSolver {
     fn labels(self, rows: &[Vec<f64>], k: usize, seed: u64) -> Vec<usize> {
         match self {
-            Self::Lloyd => kmeans_lloyd(rows, k, 20, seed),
+            Self::KMeans => kmeans_lloyd(rows, k, 20, seed),
             Self::EMeans => emeans::labels(rows, k, seed),
         }
     }
@@ -66,8 +66,8 @@ pub struct ClusteredOutput {
 /// Trait for computing optimal clustering parameters from data.
 pub trait ClusteringHeuristic {
     /// Solver used by both automatic pilot stages.
-    fn pilot_solver(&self) -> PilotSolver {
-        PilotSolver::Lloyd
+    fn clustering_solver(&self) -> ClusteringSolver {
+        ClusteringSolver::default()
     }
 
     /// Stage 1: Optimal-K clustering with sampling and optional JL projection.
@@ -263,7 +263,7 @@ pub trait ClusteringHeuristic {
                             .wrapping_add((k as u64) * 1000)
                             .wrapping_add(trial as u64);
 
-                        let assignments = self.pilot_solver().labels(rows, k, trial_seed);
+                        let assignments = self.clustering_solver().labels(rows, k, trial_seed);
                         self.calinski_harabasz_score(rows, &assignments, k)
                     })
                     .max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
@@ -321,7 +321,7 @@ pub trait ClusteringHeuristic {
                                 .wrapping_add((k as u64) * 10000)
                                 .wrapping_add(trial as u64);
 
-                            let assignments = self.pilot_solver().labels(rows, k, trial_seed);
+                            let assignments = self.clustering_solver().labels(rows, k, trial_seed);
                             self.calinski_harabasz_score(rows, &assignments, k)
                         })
                         .max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
@@ -434,7 +434,7 @@ pub trait ClusteringHeuristic {
     // Step 3: Adaptive threshold (DETERMINISTIC)
     fn compute_threshold_from_pilot(&self, rows: &[Vec<f64>], k: usize, base_seed: u64) -> f64 {
         let assignments = self
-            .pilot_solver()
+            .clustering_solver()
             .labels(rows, k, base_seed.wrapping_add(100000));
         let f = rows[0].len();
 

@@ -6,9 +6,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [0.32.0] — unreleased
 
-- Add native Euclidean e-means for automatic cluster-count and radius selection
-  (#224). Select it with `ArrowSpaceBuilder::with_pilot_solver` and
-  `arrowspace::clustering::PilotSolver::EMeans`. Lloyd remains the default.
+- Automatic cluster-count and radius selection now use Euclidean e-means by
+  default (#224). To reproduce the previous solver choice, use
+  `builder.with_clustering_solver(ClusteringSolver::KMeans)` with
+  `arrowspace::clustering::ClusteringSolver`.
 
 ## [0.31.0] — added
 

@@ -1,6 +1,6 @@
 //! Compare the pilot and full build separately with the same rows and seed.
 use arrowspace::builder::ArrowSpaceBuilder;
-use arrowspace::clustering::{ClusteringHeuristic, PilotSolver};
+use arrowspace::clustering::{ClusteringHeuristic, ClusteringSolver};
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
@@ -21,8 +21,8 @@ fn compare(c: &mut Criterion) {
     let matrix = smartcore::linalg::basic::matrix::DenseMatrix::from_2d_vec(&rows).unwrap();
     let baseline = ArrowSpaceBuilder::new().with_seed(seed);
     let (lo, hi, _) = baseline.step1_bounds(&matrix, rows.len(), 24, None, seed);
-    for solver in [PilotSolver::Lloyd, PilotSolver::EMeans] {
-        let builder = baseline.clone().with_pilot_solver(solver);
+    for solver in [ClusteringSolver::KMeans, ClusteringSolver::EMeans] {
+        let builder = baseline.clone().with_clustering_solver(solver);
         c.bench_function(&format!("pilot/{solver:?}"), |b| {
             b.iter(|| {
                 let k = builder.step2_calinski_harabasz(&rows, lo, hi, seed);
