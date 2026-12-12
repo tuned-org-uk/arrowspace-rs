@@ -6,8 +6,10 @@ fn emeans_selects_three_separated_groups_above_lower_bound() {
     let rows: Vec<_> = (0..90)
         .map(|i| vec![(i % 3) as f64 * 10.0 + i as f64 / 1000.0])
         .collect();
-    let builder = ArrowSpaceBuilder::new();
-    assert_eq!(builder.step2_calinski_harabasz(&rows, 2, 4, 3407), 3);
+    for solver in [ClusteringSolver::EMeans, ClusteringSolver::KMeans] {
+        let builder = ArrowSpaceBuilder::new().with_clustering_solver(solver);
+        assert_eq!(builder.step2_calinski_harabasz(&rows, 2, 4, 3407), 3);
+    }
 }
 
 #[test]

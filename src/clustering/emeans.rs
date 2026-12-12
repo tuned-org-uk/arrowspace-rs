@@ -1,7 +1,6 @@
 //! Euclidean e-means pilot (Algorithm 1, arXiv:2611.09501).
 //! Batch and learning-rate laws follow the Faiss v1.16 CPU recipe.
-//! Use native f64 rows and the crate's seeded Rust RNG. Only labels from the
-//! last pass are needed: the pilot already computes their closing means.
+//! Score the pilot with one assignment-only scan against the final centres.
 
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::SliceRandom};
 
@@ -26,8 +25,30 @@ fn recipe(n: usize, k: usize, dimensions: usize) -> (usize, f64) {
     (batch, alpha.clamp(0.0001, 1.0))
 }
 
+/// Scale split offsets to each feature's observed range. Constant features
+/// do not move, including columns that are zero throughout a sparse pilot.
+fn split_offsets(rows: &[Vec<f64>]) -> Vec<f64> {
+    let mut low = rows[0].clone();
+    let mut high = low.clone();
+    for row in &rows[1..] {
+        for ((lo, hi), &x) in low.iter_mut().zip(&mut high).zip(row) {
+            *lo = lo.min(x);
+            *hi = hi.max(x);
+        }
+    }
+    low.iter()
+        .zip(high)
+        .enumerate()
+        .map(|(j, (&lo, hi))| {
+            let delta = hi * 1e-4 - lo * 1e-4;
+            if j % 2 == 0 { delta } else { -delta }
+        })
+        .collect()
+}
+
 /// Split donors sampled without replacement, weighted by their moving mass.
-fn revive(centres: &mut [f64], mass: &mut [f64], d: usize, rng: &mut StdRng) {
+fn revive(centres: &mut [f64], mass: &mut [f64], offsets: &[f64], rng: &mut StdRng) {
+    let d = offsets.len();
     let cutoff = 0.1 * mass.iter().sum::<f64>() / mass.len() as f64;
     let unused: Vec<_> = (0..mass.len()).filter(|&i| mass[i] < cutoff).collect();
     if unused.is_empty() {
@@ -44,16 +65,25 @@ fn revive(centres: &mut [f64], mass: &mut [f64], d: usize, rng: &mut StdRng) {
     for (child, (_, donor)) in unused.into_iter().zip(donors) {
         mass[donor] *= 0.5;
         mass[child] = mass[donor];
-        for j in 0..d {
+        for (j, offset) in offsets.iter().enumerate() {
             let x = centres[donor * d + j];
-            let offset = if j % 2 == 0 { 1e-4 } else { -1e-4 };
-            centres[donor * d + j] = x * (1.0 - offset);
-            centres[child * d + j] = x * (1.0 + offset);
-        }
-        if centres[donor * d..(donor + 1) * d] == centres[child * d..(child + 1) * d] {
-            centres[child * d] = centres[child * d].next_up();
+            centres[donor * d + j] = x - offset;
+            centres[child * d + j] = x + offset;
         }
     }
+}
+
+fn nearest_centre(row: &[f64], centres: &[f64]) -> usize {
+    let mut nearest = 0;
+    let mut best = f64::INFINITY;
+    for (j, centre) in centres.chunks_exact(row.len()).enumerate() {
+        let dist = row.iter().zip(centre).map(|(x, y)| (x - y).powi(2)).sum();
+        if dist < best {
+            best = dist;
+            nearest = j;
+        }
+    }
+    nearest
 }
 
 pub(super) fn labels(rows: &[Vec<f64>], k: usize, seed: u64) -> Vec<usize> {
@@ -75,7 +105,7 @@ pub(super) fn labels(rows: &[Vec<f64>], k: usize, seed: u64) -> Vec<usize> {
     let mut mass = vec![1.0 / 65536.0; k];
     let mut sums = vec![0.0; k * d];
     let mut counts = vec![0usize; k];
-    let mut labels = vec![0; n];
+    let offsets = (d > 2).then(|| split_offsets(rows));
     let mut step = 0;
     for _ in 0..PASSES {
         order.shuffle(&mut rng);
@@ -84,16 +114,7 @@ pub(super) fn labels(rows: &[Vec<f64>], k: usize, seed: u64) -> Vec<usize> {
             sums.fill(0.0);
             for &i in batch {
                 let row = &rows[i];
-                let mut nearest = 0;
-                let mut best = f64::INFINITY;
-                for (j, centre) in centres.chunks_exact(d).enumerate() {
-                    let dist = row.iter().zip(centre).map(|(x, y)| (x - y).powi(2)).sum();
-                    if dist < best {
-                        best = dist;
-                        nearest = j;
-                    }
-                }
-                labels[i] = nearest;
+                let nearest = nearest_centre(row, &centres);
                 counts[nearest] += 1;
                 for (sum, x) in sums[nearest * d..(nearest + 1) * d].iter_mut().zip(row) {
                     *sum += x;
@@ -119,11 +140,88 @@ pub(super) fn labels(rows: &[Vec<f64>], k: usize, seed: u64) -> Vec<usize> {
                 }
             }
             step += 1;
-            if d > 2 && step % 5 == 0 {
-                revive(&mut centres, &mut mass, d, &mut rng);
+            if step % 5 == 0
+                && let Some(offsets) = &offsets
+            {
+                revive(&mut centres, &mut mass, offsets, &mut rng);
             }
         }
     }
     log::trace!("e-means pilot: rows={n} k={k} batch={batch_size} updates={step}");
-    labels
+    rows.iter()
+        .map(|row| nearest_centre(row, &centres))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_sparse_rows_get_consistent_labels_even_with_excess_centres() {
+        let rows: Vec<_> = (0..120)
+            .map(|i| {
+                let mut row = vec![0.0; 12];
+                row[i % 6] = (i % 11) as f64;
+                row
+            })
+            .collect();
+        let repeated: Vec<_> = rows.iter().chain(&rows).cloned().collect();
+        let partition = labels(&repeated, 80, 3407);
+        assert_eq!(&partition[..rows.len()], &partition[rows.len()..]);
+    }
+
+    #[test]
+    fn duplicate_observations_straddling_batches_share_a_label() {
+        let rows: Vec<_> = (0..100)
+            .map(|i| vec![(i % 17) as f64, ((i * 7) % 23) as f64])
+            .collect();
+        let repeated: Vec<_> = rows.iter().chain(&rows).cloned().collect();
+        let partition = labels(&repeated, 7, 3407);
+        assert_eq!(&partition[..rows.len()], &partition[rows.len()..]);
+    }
+
+    #[test]
+    fn zero_donor_splits_at_a_measurable_distance() {
+        let mut centres = vec![0.0; 8];
+        let mut mass = [2.0, 0.0];
+        let offsets = split_offsets(&[vec![0.0; 4], vec![0.0, 5.0, 0.0, 0.0]]);
+        revive(
+            &mut centres,
+            &mut mass,
+            &offsets,
+            &mut StdRng::seed_from_u64(3407),
+        );
+        let distance: f64 = (0..4).map(|j| (centres[j] - centres[4 + j]).powi(2)).sum();
+        assert!(distance > 1e-10);
+        assert_eq!(mass, [1.0, 1.0]);
+        assert_ne!(
+            nearest_centre(&[0.0, 5.0, 0.0, 0.0], &centres),
+            nearest_centre(&[0.0, -5.0, 0.0, 0.0], &centres)
+        );
+    }
+
+    #[test]
+    fn recipe_handles_small_samples_and_dimension_boundary() {
+        assert_eq!(recipe(1, 1, 16).0, 1);
+        assert_eq!(recipe(2, 2, 17).0, 1);
+        assert_eq!(recipe(1000, 10, 16).0, 8);
+        assert_eq!(recipe(1000, 10, 17).0, 64);
+        assert_eq!(recipe(1000, 1, 17).1, 1.0);
+    }
+
+    #[test]
+    fn separable_partition_agrees_with_lloyd_up_to_label_permutation() {
+        let rows: Vec<_> = (0..90)
+            .map(|i| vec![(i % 3) as f64 * 10.0 + i as f64 / 1000.0])
+            .collect();
+        let em = labels(&rows, 3, 3407);
+        let km = super::super::kmeans_lloyd(&rows, 3, 20, 3407);
+        for i in 0..rows.len() {
+            for j in 0..i {
+                assert_eq!(em[i] == em[j], i % 3 == j % 3);
+                assert_eq!(em[i] == em[j], km[i] == km[j]);
+            }
+        }
+    }
 }
