@@ -6,6 +6,8 @@ use rand::{RngExt, SeedableRng, rngs::StdRng, seq::SliceRandom};
 
 const PASSES: usize = 5;
 
+// Batch and learning-rate coefficients: Faiss v1.16.0, _BATCH_LAWS and _ALPHA_LAW.
+// https://github.com/facebookresearch/faiss/blob/v1.16.0/contrib/e_means/base.py#L47-L86
 fn recipe(n: usize, k: usize, dimensions: usize) -> (usize, f64) {
     let power_of_two = |x: f64| 2f64.powf(x.max(1.0).log2().round()) as usize;
     let (coefficient, cap) = if dimensions <= 16 {
@@ -159,16 +161,39 @@ mod tests {
 
     #[test]
     fn repeated_sparse_rows_get_consistent_labels_even_with_excess_centres() {
+        use crate::{builder::ArrowSpaceBuilder, clustering::ClusteringHeuristic};
+
+        let k = 80;
+        let seed = 3407;
         let rows: Vec<_> = (0..120)
             .map(|i| {
                 let mut row = vec![0.0; 12];
-                row[i % 6] = (i % 11) as f64;
+                row[i % 6] = 1.0;
                 row
             })
             .collect();
         let repeated: Vec<_> = rows.iter().chain(&rows).cloned().collect();
-        let partition = labels(&repeated, 80, 3407);
+        // Use the radius pilot's seed so both checks exercise the same fit.
+        let partition = labels(&repeated, k, seed + 100000);
         assert_eq!(&partition[..rows.len()], &partition[rows.len()..]);
+        let mut counts = vec![0; k];
+        for &label in &partition {
+            counts[label] += 1;
+        }
+        assert_eq!(counts.iter().filter(|&&n| n > 0).count(), 6);
+
+        let builder = ArrowSpaceBuilder::new();
+        // All six groups have zero within-group variance, and each pair of
+        // occupied centres is at squared distance 2. Empty centres must not
+        // affect the score or the 0.15 * inter-centre radius fallback.
+        assert_eq!(
+            builder.calinski_harabasz_score(&repeated, &partition, k),
+            0.0
+        );
+        assert_eq!(
+            builder.compute_threshold_from_pilot(&repeated, k, seed),
+            0.3
+        );
     }
 
     #[test]

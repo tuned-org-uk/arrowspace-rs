@@ -137,7 +137,7 @@ pub struct ArrowSpaceBuilder {
     pub(crate) cluster_radius: f64,
     /// used for clustering and dimensionality reduction (if active)
     pub(crate) clustering_seed: Option<u64>,
-    clustering_solver: ClusteringSolver,
+    pub(crate) clustering_solver: ClusteringSolver,
     pub(crate) deterministic_clustering: bool,
 
     /// dimensionality reduction with random projection (dafault false)
