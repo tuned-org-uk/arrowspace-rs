@@ -7,6 +7,9 @@ Please note we have a [code of conduct](CODE_OF_CONDUCT.md), please follow it in
 
 ## Pull Request Process
 
+Build and test with the latest stable Rust release. Changes may use features
+available on that release. Compatibility with older compilers is not required.
+
 1. Open a PR following the template (erase the part of the template you don't need).
 2. Pull Request can be merged in once you have the sign-off of a code owner, or if you do not have permission to do that you may request the reviewer to merge it for you.
 

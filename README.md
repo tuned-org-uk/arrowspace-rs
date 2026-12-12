@@ -95,7 +95,7 @@ Run `cargo run --features feature-diffusion --example feature_walk_diffusion`
 for a pinned path-graph trajectory plus a diffusion over a real builder graph.
 ### Requirements
 
-- Rust 1.90+ (edition 2024)
+- Only the latest stable Rust release is supported (edition 2024).
 
 ## Installation
 
