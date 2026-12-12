@@ -1,6 +1,6 @@
 [package]
 name = "arrowspace"
-version = "0.31.0"
+version = "0.32.0"
 edition = "2024"
 description = "Graph Wiring for embeddings using physical networks wiring. Provides graph analysis, vector search and a energy-distribution stats."
 authors = ["Lorenzo <tunedconsulting@gmail.com>"]
@@ -79,6 +79,10 @@ name = "feature_walk_diffusion"
 required-features = ["feature-diffusion"]
 
 [workspace]
+
+[[bench]]
+name = "pilot_solver"
+harness = false
 
 [[bench]]
 name = "index_compute_bench"
