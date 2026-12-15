@@ -142,15 +142,6 @@ dependencies = [
 
 [[package]]
 name = "approx"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cab112f0a86d568ea0e627cc1d6be74a1e9cd55214684db5561995f6dad897c6"
-dependencies = [
- "num-traits",
-]
-
-[[package]]
-name = "approx"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b26ef1abb587d09002f7f3167b3fffc877cbcbb4639fb6c1a701579b4510757a"
@@ -1720,11 +1711,11 @@ checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
 
 [[package]]
 name = "smartcore"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2196cf491d76f21d4d1ffa24ea5c26b11c573dd2653609f8b066f6d7b06708a"
+checksum = "5a2ff981b5b424a1612289e55cbd440a6ad4359abd9b5f2396f359003b237f12"
 dependencies = [
- "approx 0.5.1",
+ "approx 0.7.0",
  "cfg-if",
  "ndarray",
  "num",
