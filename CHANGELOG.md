@@ -4,12 +4,15 @@ All notable changes to `arrowspace` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [SemVer](https://semver.org/).
 
-## [0.32.0] — unreleased
+## [0.33.0] — unreleased
 
 - Added `search::margin::cosine_margin` to certify top-k membership from a
   full cosine ranking and prepared lambda indices (#239). The `search_bounds`
   example measures coverage and compares residual bounds with the exhaustive
   scan (#233). Search entry points are unchanged.
+
+## [0.32.0] — tagged `v0.32`
+
 - Automatic cluster-count and radius selection now use Euclidean e-means by
   default (#224). To reproduce the previous solver choice, use
   `builder.with_clustering_solver(ClusteringSolver::KMeans)` with
