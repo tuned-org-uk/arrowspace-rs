@@ -1,6 +1,6 @@
 [package]
 name = "arrowspace"
-version = "0.31.0"
+version = "0.32.0"
 edition = "2024"
 description = "Graph Wiring for embeddings using physical networks wiring. Provides graph analysis, vector search and a energy-distribution stats."
 authors = ["Lorenzo <tunedconsulting@gmail.com>"]
@@ -69,6 +69,10 @@ storage = ["dep:parquet", "dep:uuid", "dep:arrow", "dep:serde_json", "dep:chrono
 [lib]
 name = "arrowspace"
 crate-type = ["rlib"]
+
+[[example]]
+name = "search_bounds"
+test = true
 
 [[example]]
 name = "04_filter_bank"
