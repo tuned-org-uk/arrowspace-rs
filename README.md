@@ -176,6 +176,24 @@ println!("{:?}", results);
 
 ```
 
+### Check top-k stability
+
+Use the full cosine ranking for the same prepared query and index. A
+certificate concerns membership only. The blended scores can change order.
+
+```rust
+use arrowspace::search::margin::cosine_margin;
+
+let ranking = aspace.try_search_lambda_aware(&query, aspace.nitems, 1.0)?;
+let report = cosine_margin(&ranking, &aspace.lambdas, query.lambda, alpha, 10)?;
+println!("{} in, {} out, {} undecided",
+    report.included, report.excluded, report.undecided);
+```
+
+The first `included` rows and the last `excluded` rows are certified.
+`uncertain` counts comparisons within the rounding guard among `undecided`.
+See [the measurements](RESEARCH.md#search-bounds) for coverage and cost.
+
 ### Blend sweeps: multi-weight search
 
 A sweep over blend weights against one index can be fused into a single item
