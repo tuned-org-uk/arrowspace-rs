@@ -1711,9 +1711,9 @@ checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
 
 [[package]]
 name = "smartcore"
-version = "0.9.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a2ff981b5b424a1612289e55cbd440a6ad4359abd9b5f2396f359003b237f12"
+checksum = "682cf79cccd25f7c210f472181b171e0332e145e59ea739650b318a242de140b"
 dependencies = [
  "approx 0.7.0",
  "cfg-if",
